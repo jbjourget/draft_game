@@ -87,6 +87,7 @@ export class Input {
   };
 
   private readonly onMouseDown = (event: MouseEvent): void => {
+    window.focus();
     if (event.button === 0) {
       const rect = this.canvas.getBoundingClientRect();
       this.mousePos.x = event.clientX - rect.left;
