@@ -1,5 +1,3 @@
-import type { AtlasMap } from '../world/AtlasMap';
-
 export class Projectile {
   public x: number;
   public y: number;
@@ -10,7 +8,7 @@ export class Projectile {
 
   private readonly vx: number;
   private readonly vy: number;
-  private life = 1.85;
+  private life = 1.65;
   private trailTimer = 0;
 
   constructor(
@@ -29,7 +27,7 @@ export class Projectile {
     this.splashRadius = splashRadius;
   }
 
-  public update(dt: number, world: AtlasMap, onTrail?: (x: number, y: number) => void): void {
+  public update(dt: number, onTrail?: (x: number, y: number) => void): void {
     this.x += this.vx * dt;
     this.y += this.vy * dt;
     this.life -= dt;
@@ -40,7 +38,7 @@ export class Projectile {
       onTrail(this.x, this.y);
     }
 
-    if (this.life <= 0 || !world.containsPoint({ x: this.x, y: this.y }, 20)) {
+    if (this.life <= 0) {
       this.alive = false;
     }
   }
@@ -50,11 +48,9 @@ export class Projectile {
     const ry = Math.round(this.y);
 
     ctx.save();
-    // Ombre discrète
     ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
     ctx.fillRect(rx - 5, ry + 8, 10, 4);
 
-    // Boule de feu pixel art (contour sombre + halo orange + cœur blanc-jaune)
     ctx.fillStyle = '#240b08';
     ctx.fillRect(rx - 8, ry - 8, 16, 16);
 

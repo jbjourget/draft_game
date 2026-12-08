@@ -21,44 +21,59 @@ interface ArchetypeConfig {
   scale: number;
   xpValue: number;
   isElite: boolean;
+  isBoss: boolean;
 }
 
 const ARCHETYPES: Record<EnemyArchetype, ArchetypeConfig> = {
   slime: {
-    baseHp: 28,
-    speed: 96,
-    damage: 10,
+    baseHp: 34,
+    speed: 98,
+    damage: 11,
     radius: 14,
     scale: 2.5,
     xpValue: 7,
     isElite: false,
+    isBoss: false,
   },
   bat: {
-    baseHp: 18,
-    speed: 152,
-    damage: 8,
+    baseHp: 24,
+    speed: 158,
+    damage: 9,
     radius: 12,
     scale: 2.5,
     xpValue: 9,
     isElite: false,
+    isBoss: false,
   },
   golem: {
-    baseHp: 95,
-    speed: 68,
-    damage: 18,
+    baseHp: 135,
+    speed: 70,
+    damage: 20,
     radius: 19,
     scale: 2.8,
     xpValue: 18,
     isElite: false,
+    isBoss: false,
   },
   elite: {
-    baseHp: 280,
-    speed: 108,
-    damage: 24,
+    baseHp: 420,
+    speed: 114,
+    damage: 26,
     radius: 24,
     scale: 3.1,
-    xpValue: 65,
+    xpValue: 60,
     isElite: true,
+    isBoss: false,
+  },
+  boss: {
+    baseHp: 1350,
+    speed: 112,
+    damage: 32,
+    radius: 30,
+    scale: 3.6,
+    xpValue: 140,
+    isElite: true,
+    isBoss: true,
   },
 };
 
@@ -72,6 +87,9 @@ export class Enemy {
   public readonly contactDamage: number;
   public readonly xpValue: number;
   public readonly isElite: boolean;
+  public readonly isBoss: boolean;
+  public readonly bossName: string | null;
+  public readonly structureId: string | null;
   public alive = true;
 
   public contagion: ContagionState | null = null;
@@ -85,7 +103,19 @@ export class Enemy {
   private knockbackX = 0;
   private knockbackY = 0;
 
-  constructor(x: number, y: number, archetype: EnemyArchetype, difficultyMultiplier: number) {
+  // Petit dash périodique pour les Boss de Citadelle / Forteresse / Donjon
+  private bossDashCooldown = 3.2;
+  private bossDashTimer = 0;
+  private bossDashDirX = 0;
+  private bossDashDirY = 0;
+
+  constructor(
+    x: number,
+    y: number,
+    archetype: EnemyArchetype,
+    difficultyMultiplier: number,
+    bossMeta?: { name: string; structureId: string }
+  ) {
     const cfg = ARCHETYPES[archetype];
     this.x = x;
     this.y = y;
@@ -93,10 +123,13 @@ export class Enemy {
     this.collisionRadius = cfg.radius;
     this.scale = cfg.scale;
     this.isElite = cfg.isElite;
+    this.isBoss = cfg.isBoss;
+    this.bossName = bossMeta?.name ?? null;
+    this.structureId = bossMeta?.structureId ?? null;
     this.maxHp = Math.round(cfg.baseHp * difficultyMultiplier);
     this.hp = this.maxHp;
-    this.speed = cfg.speed * (1 + Math.min(0.45, (difficultyMultiplier - 1) * 0.14));
-    this.contactDamage = Math.round(cfg.damage * (1 + (difficultyMultiplier - 1) * 0.2));
+    this.speed = cfg.speed * (1 + Math.min(0.55, (difficultyMultiplier - 1) * 0.12));
+    this.contactDamage = Math.round(cfg.damage * (1 + (difficultyMultiplier - 1) * 0.18));
     this.xpValue = cfg.xpValue;
   }
 
@@ -105,7 +138,7 @@ export class Enemy {
     this.hp -= amount;
     this.hitFlashTimer = 0.11;
 
-    const resist = this.isElite ? 0.2 : this.archetype === 'golem' ? 0.45 : 1.0;
+    const resist = this.isBoss ? 0.08 : this.isElite ? 0.2 : this.archetype === 'golem' ? 0.45 : 1.0;
     this.knockbackX += knockX * resist;
     this.knockbackY += knockY * resist;
 
@@ -118,7 +151,7 @@ export class Enemy {
   }
 
   public applySlow(duration: number): void {
-    this.slowTimer = Math.max(this.slowTimer, duration);
+    this.slowTimer = Math.max(this.slowTimer, duration * (this.isBoss ? 0.5 : 1));
   }
 
   public applyContagion(dps: number, duration: number, spreadRadius: number, spreadBurst: number): void {
@@ -153,7 +186,6 @@ export class Enemy {
     if (this.hitFlashTimer > 0) this.hitFlashTimer -= dt;
     if (this.slowTimer > 0) this.slowTimer -= dt;
 
-    // Mise à jour de la malédiction Contagion (DoT)
     if (this.contagion) {
       this.contagion.remaining -= dt;
       this.contagion.tickAccum += dt;
@@ -169,7 +201,6 @@ export class Enemy {
       if (!this.alive) return;
     }
 
-    // Direction vers le joueur
     const dx = target.x - this.x;
     const dy = target.y - this.y;
     const dist = Math.hypot(dx, dy) || 1;
@@ -179,7 +210,25 @@ export class Enemy {
     if (dx < -4) this.facingLeft = true;
     else if (dx > 4) this.facingLeft = false;
 
-    // Séparation douce entre ennemis proches (évite l'empilement sur 1 pixel)
+    // Charge périodique du Boss pour dynamiser le combat de Citadelle
+    let speedMultiplier = this.slowTimer > 0 ? 0.55 : 1;
+    if (this.isBoss) {
+      if (this.bossDashTimer > 0) {
+        this.bossDashTimer -= dt;
+        vx = this.bossDashDirX;
+        vy = this.bossDashDirY;
+        speedMultiplier = 2.45;
+      } else {
+        this.bossDashCooldown -= dt;
+        if (this.bossDashCooldown <= 0 && dist < 340) {
+          this.bossDashCooldown = 4.2;
+          this.bossDashTimer = 0.42;
+          this.bossDashDirX = vx;
+          this.bossDashDirY = vy;
+        }
+      }
+    }
+
     const sepRadius = this.collisionRadius * 2.1;
     const neighbors = spatialHash.queryRadiusInto(this.x, this.y, sepRadius, neighborScratch);
     let sepX = 0;
@@ -202,7 +251,7 @@ export class Enemy {
       }
     }
 
-    const effectiveSpeed = this.speed * (this.slowTimer > 0 ? 0.55 : 1);
+    const effectiveSpeed = this.speed * speedMultiplier;
     const nextX = this.x + (vx * effectiveSpeed + sepX * 95 + this.knockbackX) * dt;
     const nextY = this.y + (vy * effectiveSpeed + sepY * 95 + this.knockbackY) * dt;
 
@@ -217,8 +266,15 @@ export class Enemy {
   public render(ctx: CanvasRenderingContext2D, sprites: SpriteBank): void {
     ctx.save();
 
-    // Aura dorée pulsante pour les Élites
-    if (this.isElite) {
+    if (this.isBoss) {
+      ctx.fillStyle = this.bossDashTimer > 0 ? 'rgba(239, 68, 68, 0.34)' : 'rgba(249, 115, 22, 0.22)';
+      ctx.strokeStyle = this.bossDashTimer > 0 ? '#ef4444' : '#facc15';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(Math.round(this.x), Math.round(this.y + 5), 38, 16, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (this.isElite) {
       ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
       ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
       ctx.lineWidth = 2;
@@ -228,7 +284,6 @@ export class Enemy {
       ctx.stroke();
     }
 
-    // Aura violette chaotique si affecté par Contagion
     if (this.contagion) {
       ctx.fillStyle = 'rgba(174, 62, 201, 0.28)';
       ctx.strokeStyle = '#d05ce3';
@@ -247,8 +302,7 @@ export class Enemy {
       ctx.stroke();
     }
 
-    // Ombre au sol
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
     ctx.beginPath();
     ctx.ellipse(
       Math.round(this.x),
@@ -271,14 +325,13 @@ export class Enemy {
       drawSprite(ctx, sprite, this.x, this.y + 4 + hoverOffset, this.scale, this.facingLeft, 0.5, 0.9);
     }
 
-    // Icône rune Contagion au-dessus de la tête
     if (this.contagion) {
       ctx.fillStyle = '#e599f7';
       ctx.fillRect(Math.round(this.x - 3), Math.round(this.y - this.collisionRadius * 2.1 - 6), 6, 6);
     }
 
-    // Barre de PV pour les élites ou ennemis déjà blessés
-    if (this.isElite || this.hp < this.maxHp) {
+    // Barre de PV individuelle (les Boss ont en plus la grande barre PoE en haut de l'écran)
+    if (!this.isBoss && (this.isElite || this.hp < this.maxHp)) {
       const barW = this.isElite ? 44 : 28;
       const barH = this.isElite ? 5 : 4;
       const bx = Math.round(this.x - barW / 2);

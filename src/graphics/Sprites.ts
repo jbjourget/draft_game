@@ -18,24 +18,29 @@ export interface SpriteBank {
     desertRock: HTMLCanvasElement;
     tower: HTMLCanvasElement;
     waypoint: HTMLCanvasElement;
+    wallCopper: HTMLCanvasElement;
+    wallIron: HTMLCanvasElement;
+    obelisk: HTMLCanvasElement;
+    bossAltar: HTMLCanvasElement;
+    shopPortal: HTMLCanvasElement;
   };
   skillIcons: Record<SkillId, HTMLCanvasElement>;
   skillIconUrls: Record<SkillId, string>;
-  statIconUrls: Record<'damage' | 'attack_speed' | 'move_speed' | 'max_hp', string>;
+  statIconUrls: Record<'damage' | 'attack_speed' | 'move_speed' | 'max_hp' | 'magnet', string>;
+  chaosOrbUrl: string;
 }
 
 const CORGI_PALETTE: Palette = {
-  K: '#161114', // Contour noir pixel art
-  O: '#e57e25', // Pelage roux vif
-  D: '#b85616', // Ombre rousse
-  L: '#f59f45', // Reflet roux clair
-  W: '#fff6e6', // Blanc crème (poitrail, museau, pattes)
-  S: '#dfd0b8', // Ombre blanc crème
-  P: '#f4a4a8', // Intérieur rose des oreilles
-  E: '#191418', // Yeux / truffe
+  K: '#161114',
+  O: '#e57e25',
+  D: '#b85616',
+  L: '#f59f45',
+  W: '#fff6e6',
+  S: '#dfd0b8',
+  P: '#f4a4a8',
+  E: '#191418',
 };
 
-// Corgi 3/4 vue de côté/dessus orienté vers la droite (20x18)
 const CORGI_FRAME_1: readonly string[] = [
   '.........KK...KK....',
   '........KOK..KOK....',
@@ -78,7 +83,7 @@ const CORGI_FRAME_2: readonly string[] = [
   '....................',
 ];
 
-// Ennemi 1 : Slime / Imp Rouge (16x14)
+// Slime Rouge (16x14)
 const SLIME_PALETTE: Palette = {
   K: '#180c12',
   R: '#e63946',
@@ -121,7 +126,7 @@ const SLIME_FRAME_2: readonly string[] = [
   '................',
 ];
 
-// Ennemi 2 : Chauve-souris / Spectre Rapide (16x14)
+// Chauve-souris / Spectre Rapide (16x14)
 const BAT_PALETTE: Palette = {
   K: '#120d1a',
   V: '#7b4bb7',
@@ -164,7 +169,7 @@ const BAT_FRAME_2: readonly string[] = [
   '................',
 ];
 
-// Ennemi 3 : Golem de Pierre / Brute (18x18)
+// Golem de Pierre (18x18)
 const GOLEM_PALETTE: Palette = {
   K: '#14151a',
   G: '#6c7585',
@@ -216,7 +221,7 @@ const GOLEM_FRAME_2: readonly string[] = [
   '..................',
 ];
 
-// Ennemi 4 : Élite Doré (20x20)
+// Champion Élite Doré (20x20)
 const ELITE_PALETTE: Palette = {
   K: '#150e12',
   G: '#f2b705',
@@ -272,7 +277,73 @@ const ELITE_FRAME_2: readonly string[] = [
   '....................',
 ];
 
-// Pickups (12x12)
+// Boss de Citadelle / Forteresse / Donjon (24x24)
+const BOSS_PALETTE: Palette = {
+  K: '#120a10',
+  I: '#464d5e',
+  L: '#7d88a1',
+  D: '#282c38',
+  G: '#e6a825',
+  H: '#fff099',
+  R: '#e03131',
+  F: '#ff7b29',
+};
+
+const BOSS_FRAME_1: readonly string[] = [
+  '..KK................KK..',
+  '.KLLK...KK....KK...KLLK.',
+  '.KIILK.KGHK..KHGK.KLIIK.',
+  '..KIILKKGGKKKKGGKKLIIK..',
+  '...KIIIGGGGGGGGGGIIIK...',
+  '....KIIIDDDDDDDDIIIK....',
+  '...KIIIDKRRKKRRKDIIIK...',
+  '...KIIDDKRFKKFRKDDIIK...',
+  '..KKIIDDDDDDDDDDDDIIKK..',
+  '.KGGKIIKGGFFFFGGKIIKGGK.',
+  'KGHGGKIKGHFHHFHGKIKGGHGK',
+  'KGGGGKIIKGGFFGGKIIKGGGGK',
+  'KDDDDKIIIDDDDDDIIIKDDDDK',
+  '.KKKKKIIDDGGGGDDIIKKKKK.',
+  '...KKIIDDDGHHGDDDIIKK...',
+  '..KLLKIIIDDGGDDIIIKLLK..',
+  '..KIIKIIIDDDDDDIIIKIIK..',
+  '..KDDK.KIIKKKKIIK.KDDK..',
+  '...KK..KIID..DIIK..KK...',
+  '.......KGGD..DGGK.......',
+  '.......KDDD..DDDK.......',
+  '......KIIIK..KIIIK......',
+  '......KKKK....KKKK......',
+  '........................',
+];
+
+const BOSS_FRAME_2: readonly string[] = [
+  '........................',
+  '..KK................KK..',
+  '.KLLK...KK....KK...KLLK.',
+  '.KIILK.KGHK..KHGK.KLIIK.',
+  '..KIILKKGGKKKKGGKKLIIK..',
+  '...KIIIGGGGGGGGGGIIIK...',
+  '....KIIIDDDDDDDDIIIK....',
+  '...KIIIDKRRKKRRKDIIIK...',
+  '...KIIDDKRFKKFRKDDIIK...',
+  '..KKIIDDDDDDDDDDDDIIKK..',
+  '.KGGKIIKGGFFFFGGKIIKGGK.',
+  'KGHGGKIKGHFHHFHGKIKGGHGK',
+  'KGGGGKIIKGGFFGGKIIKGGGGK',
+  'KDDDDKIIIDDDDDDIIIKDDDDK',
+  '.KKKKKIIDDGGGGDDIIKKKKK.',
+  '...KKIIDDDGHHGDDDIIKK...',
+  '..KLLKIIIDDGGDDIIIKLLK..',
+  '..KDDK.KIIKKKKIIK.KDDK..',
+  '...KK.KIID....DIIK.KK...',
+  '......KGGD....DGGK......',
+  '......KDDD....DDDK......',
+  '.....KIIIK....KIIIK.....',
+  '.....KKKK......KKKK.....',
+  '........................',
+];
+
+// Pickups
 const XP_SMALL_GRID: readonly string[] = [
   '.....KK.....',
   '....KHHK....',
@@ -320,6 +391,38 @@ const HEALTH_GRID: readonly string[] = [
   '...KKKKKK...',
 ];
 
+// Aimant à XP (fer à cheval magnétique bleu/rouge lumineux)
+const XP_MAGNET_GRID: readonly string[] = [
+  '...KK....KK...',
+  '..KRRK..KRRK..',
+  '..KRRK..KRRK..',
+  '..KWWK..KWWK..',
+  '..KBBK..KBBK..',
+  '..KBBK..KBBK..',
+  '..KBBKKKKBBK..',
+  '...KBBBBBBK...',
+  '....KDDDDK....',
+  '.....KKKK.....',
+];
+
+// Orbe de Chaos (PoE iconic gilded triple-face Chaos Orb, 14x14)
+const CHAOS_ORB_GRID: readonly string[] = [
+  '....KKKKKK....',
+  '..KKHHGGGGKK..',
+  '.KHHGGGGGDDDK.',
+  '.KHGGKGGKGGDK.',
+  'KHGKGGHHGGKGDK',
+  'KGGKHKGGKHKGDK',
+  'KGGGGGKKGGGGDK',
+  'KGGKGGGGGGKGDK',
+  'KGDDKGGGGKDDDK',
+  '.KDDGGKKGGDDK.',
+  '.KDDDDGGDDDDK.',
+  '..KKDDDDDDKK..',
+  '....KKKKKK....',
+  '..............',
+];
+
 const BOOTS_GRID: readonly string[] = [
   '......KKKK..',
   '.....KYYYYK.',
@@ -357,7 +460,7 @@ const BLADE_GRID: readonly string[] = [
   '.KKK........',
 ];
 
-// Décors de l'Atlas PoE 2 en pixel art 3/4 (avec contours sombres nets)
+// Arbres & Décors
 const TREE_PALETTE_GREEN: Palette = {
   K: '#121a14',
   G: '#3f7d3a',
@@ -420,44 +523,158 @@ const ROCK_GRID: readonly string[] = [
   '.KKKKKKKKKKKKKK.',
 ];
 
-// Tour de guet emblématique de l'Atlas PoE 2 avec brasero doré + base émeraude
+// Tour Précurseur PoE 2 REDESIGNÉE : beaucoup plus grande, cylindre/octogone 3/4, contreforts et socle doré (26x48)
 const TOWER_PALETTE: Palette = {
-  K: '#121116',
-  S: '#615966',
-  D: '#3d3742',
-  L: '#8c8294',
-  F: '#ff922b',
-  Y: '#ffe066',
-  E: '#38d9a9',
-  G: '#1f8a68',
+  K: '#111015',
+  L: '#8a8596', // Pierre éclairée à gauche (perspective 3/4)
+  S: '#5e5a6b', // Pierre face centrale
+  D: '#393642', // Pierre ombrée à droite
+  B: '#25232c', // Ombre profonde / meurtrière
+  F: '#ff8c24', // Flamme du brasero
+  Y: '#ffe570', // Cœur doré de flamme
+  G: '#e0a938', // Anneau doré du socle (comme PoE 2 image_2)
+  H: '#fff0a6', // Reflet or
+  E: '#38d9a9', // Lueur runique verte/dorée
 };
 
 const TOWER_GRID: readonly string[] = [
-  '....KK....KK....',
-  '...KFYK..KYFK...',
-  '...KFFK..KFFK...',
-  '..KKFFKKKKFFKK..',
-  '..KLLLLLLLLLLK..',
-  '..KSSDDDDDDSSK..',
-  '...KLLSSSSDDK...',
-  '...KSSSKKDDDK...',
-  '...KSSSKKDDDK...',
-  '...KLLSSSSDDK...',
-  '...KSSDDDDDDK...',
-  '...KSSSKKDDDK...',
-  '...KSSSKKDDDK...',
-  '...KLLSSSSDDK...',
-  '...KSSDDDDDDK...',
-  '...KLLSSSSDDK...',
-  '..KKSSDDDDDDKK..',
-  '..KLLSSSSSSDDK..',
-  '.KGGKKKKKKKKGGK.',
-  'KEEEGLLLLLLGEEEK',
-  '.KGGGDDDDDDGGGK.',
-  '..KKKKKKKKKKKK..',
+  '......KK........KK........',
+  '.....KFYK......KYFK.......',
+  '....KFFYK......KYFFK......',
+  '....KFFFK..KK..KFFFK......',
+  '...KKFFKKKKLLKKKKFFKK.....',
+  '...KLLLLLSSSSSSDDDDDK.....',
+  '...KLLKKLSSKKSSDDKKDK.....',
+  '...KLLLLLSSSSSSDDDDDK.....',
+  '....KKLLSSSSSSSSDDKK......',
+  '.....KLLLSSSSSSDDDK.......',
+  '.....KLLKSSBBSSKDDK.......',
+  '.....KLLKSSBBSSKDDK.......',
+  '.....KLLLSSSSSSDDDK.......',
+  '.....KLLSSSSSSSSDDK.......',
+  '.....KLLKSSBBSSKDDK.......',
+  '.....KLLKSSBBSSKDDK.......',
+  '.....KLLLSSSSSSDDDK.......',
+  '....KKLLSSSSSSSSDDKK......',
+  '....KLLLLSSSSSSDDDDK......',
+  '.....KLLLSSSSSSDDDK.......',
+  '.....KLLKSSBBSSKDDK.......',
+  '.....KLLKSSBBSSKDDK.......',
+  '.....KLLLSSSSSSDDDK.......',
+  '.....KLLSSSSSSSSDDK.......',
+  '.....KLLKSSBBSSKDDK.......',
+  '.....KLLKSSBBSSKDDK.......',
+  '.....KLLLSSSSSSDDDK.......',
+  '....KKLLSSSSSSSSDDKK......',
+  '....KLLLLSSSSSSDDDDK......',
+  '....KLLKLSSSSSSLKDDK......',
+  '....KLLKSSBBBBSSKDDK......',
+  '....KLLKSSBBBBSSKDDK......',
+  '....KLLKSSBBBBSSKDDK......',
+  '...KKLLKSSBBBBSSKDDKK.....',
+  '...KLLLLSSSSSSSSDDDDK.....',
+  '...KLLLSSSSSSSSSSDDDK.....',
+  '..KKLLLLSSSSSSSSDDDDKK....',
+  '..KLLLLSSSSSSSSSSDDDDK....',
+  '.KKGKKKKKKKKKKKKKKKKGKK...',
+  'KHHGLLLLSSSSSSSSDDDDGHHK..',
+  'KGGGKLLSSSSSSSSSSDDKGGGK..',
+  '.KGGGKDDDDDDDDDDDDKGGGK...',
+  '..KGGGGKKKKKKKKKKGGGGK....',
+  '...KKGGGGHHHHHHGGGGKK.....',
+  '.....KKKKKKKKKKKKKK.......',
 ];
 
-// Waypoint / Balise lumineuse de l'Atlas PoE 2
+// Muraille 3/4 de Forteresse Précurseur (cuivre/pierre brune comme image.png)
+const WALL_COPPER_PALETTE: Palette = {
+  K: '#1a110e',
+  L: '#b8764f',
+  M: '#8a5236',
+  D: '#573120',
+  T: '#d49a6a',
+};
+
+const WALL_IRON_PALETTE: Palette = {
+  K: '#0f1218',
+  L: '#78849b',
+  M: '#4c5466',
+  D: '#2a303d',
+  T: '#9aa7bf',
+};
+
+const WALL_SEGMENT_GRID: readonly string[] = [
+  'KKKK.KKKKKK.KKKK',
+  'KTTK.KTTTTK.KTTK',
+  'KLLKKKLLLLKKKLLK',
+  'KLLLLLLLLLLLLLLK',
+  'KMMKMMMMMMMMKMMK',
+  'KMMMMMMMMMMMMMMK',
+  'KMMLLMMMMMMLLMMK',
+  'KMMMMMMMMMMMMMMK',
+  'KDDKDDDDDDDDKDDK',
+  'KDDDDDDDDDDDDDDK',
+  'KDDMMDDDDDDMMDDK',
+  'KDDDDDDDDDDDDDDK',
+  'KDDDDDDDDDDDDDDK',
+  'KKKKKKKKKKKKKKKK',
+];
+
+// Obélisque de Donjon Corrompu
+const OBELISK_PALETTE: Palette = {
+  K: '#120b18',
+  S: '#4a3d5c',
+  L: '#725f8a',
+  D: '#2b2238',
+  R: '#e03152',
+  P: '#c084fc',
+};
+
+const OBELISK_GRID: readonly string[] = [
+  '.....KK.....',
+  '....KLLK....',
+  '...KLSSDK...',
+  '...KLSSDK...',
+  '..KLSPRSDK..',
+  '..KLSRPSDK..',
+  '..KLSSDDDK..',
+  '..KLSRPSDK..',
+  '..KLSPRSDK..',
+  '..KLSSDDDK..',
+  '.KLLSSDDDDK.',
+  '.KLLSSDDDDK.',
+  'KLLLSSDDDDDK',
+  'KDDDDDDDDDDK',
+  'KKKKKKKKKKKK',
+];
+
+// Autel de Boss de Citadelle / Forteresse
+const BOSS_ALTAR_GRID: readonly string[] = [
+  '.....KKKKKKKK.....',
+  '...KKGGGGGGGGKK...',
+  '..KGGHHHHHHHHGGK..',
+  '.KGHKRRRRRRRRKHGK.',
+  'KGHKRRFFFFFFRRKHGK',
+  'KGHRRFYYYYYYFRRHGK',
+  'KGHKRRFFFFFFRRKHGK',
+  '.KGDKRRRRRRRRKDGK.',
+  '..KDDDDGGGGDDDDK..',
+  '...KKKKKKKKKKKK...',
+];
+
+// Portail Marchand (Shop ouvert après victoire sur le Boss)
+const SHOP_PORTAL_GRID: readonly string[] = [
+  '.....KKKKKKKK.....',
+  '...KKGGGGGGGGKK...',
+  '..KGGHHHHHHHHGGK..',
+  '.KGHKCCCCCCCCKHGK.',
+  'KGHKCCWWWWWWCCKHGK',
+  'KGHKCWWYYYYWWCKHGK',
+  'KGHKCCWWWWWWCCKHGK',
+  '.KGDKCCCCCCCCKDGK.',
+  '..KDDDDGGGGDDDDK..',
+  '...KKKKKKKKKKKK...',
+];
+
 const WAYPOINT_PALETTE: Palette = {
   K: '#131620',
   S: '#757e91',
@@ -479,7 +696,7 @@ const WAYPOINT_GRID: readonly string[] = [
   '....KKKKKKKK....',
 ];
 
-// Icônes de sorts 16x16 (PoE style)
+// Icônes de sorts 16x16
 const ICON_FIREBALL: readonly string[] = [
   '................',
   '.........KK.....',
@@ -650,6 +867,19 @@ export function getSpriteBank(): SpriteBank {
       H: '#fca5a5',
       D: '#991b1b',
     }),
+    xp_magnet: bakeSprite(XP_MAGNET_GRID, {
+      K: '#0c1528',
+      R: '#ef4444',
+      W: '#f1f5f9',
+      B: '#38bdf8',
+      D: '#0284c7',
+    }),
+    chaos_orb: bakeSprite(CHAOS_ORB_GRID, {
+      K: '#1a1106',
+      H: '#fef3c7',
+      G: '#d99b26',
+      D: '#8a5a10',
+    }),
     move_speed: bakeSprite(BOOTS_GRID, {
       K: '#0c1f2e',
       Y: '#fde047',
@@ -699,6 +929,7 @@ export function getSpriteBank(): SpriteBank {
       bat: makeAnimated([BAT_FRAME_1, BAT_FRAME_2], BAT_PALETTE),
       golem: makeAnimated([GOLEM_FRAME_1, GOLEM_FRAME_2], GOLEM_PALETTE),
       elite: makeAnimated([ELITE_FRAME_1, ELITE_FRAME_2], ELITE_PALETTE),
+      boss: makeAnimated([BOSS_FRAME_1, BOSS_FRAME_2], BOSS_PALETTE),
     },
     pickups,
     props: {
@@ -724,6 +955,27 @@ export function getSpriteBank(): SpriteBank {
       }),
       tower: bakeSprite(TOWER_GRID, TOWER_PALETTE),
       waypoint: bakeSprite(WAYPOINT_GRID, WAYPOINT_PALETTE),
+      wallCopper: bakeSprite(WALL_SEGMENT_GRID, WALL_COPPER_PALETTE),
+      wallIron: bakeSprite(WALL_SEGMENT_GRID, WALL_IRON_PALETTE),
+      obelisk: bakeSprite(OBELISK_GRID, OBELISK_PALETTE),
+      bossAltar: bakeSprite(BOSS_ALTAR_GRID, {
+        K: '#1a0c0e',
+        G: '#c98a22',
+        H: '#fde68a',
+        D: '#6e4512',
+        R: '#b91c1c',
+        F: '#f97316',
+        Y: '#fef08a',
+      }),
+      shopPortal: bakeSprite(SHOP_PORTAL_GRID, {
+        K: '#0f172a',
+        G: '#d4a65a',
+        H: '#fef08a',
+        D: '#755320',
+        C: '#38bdf8',
+        W: '#e0f2fe',
+        Y: '#fef9c3',
+      }),
     },
     skillIcons,
     skillIconUrls: {
@@ -738,7 +990,9 @@ export function getSpriteBank(): SpriteBank {
       attack_speed: toScaledDataUrl(pickups.attack_speed, 4),
       move_speed: toScaledDataUrl(pickups.move_speed, 4),
       max_hp: toScaledDataUrl(pickups.health, 4),
+      magnet: toScaledDataUrl(pickups.xp_magnet, 4),
     },
+    chaosOrbUrl: toScaledDataUrl(pickups.chaos_orb, 3),
   };
 
   return cachedBank;

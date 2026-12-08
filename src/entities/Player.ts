@@ -19,25 +19,27 @@ export class Player {
   public level = 1;
   public xp = 0;
   public xpToNext = 18;
+  public chaosOrbs = 0;
 
-  // Bonus cumulatifs des reliques + cartes de maîtrise
-  public moveSpeedBonus = 0; // +0.10 = +10%
-  public attackSpeedBonus = 0; // +0.12 = +12%
-  public damageBonus = 0; // +0.15 = +15%
+  // Bonus cumulatifs des reliques + shop + cartes de maîtrise
+  public moveSpeedBonus = 0;
+  public attackSpeedBonus = 0;
+  public damageBonus = 0;
+  public magnetBonus = 0;
   public readonly relics: RelicCounts = {
     move_speed: 0,
     attack_speed: 0,
     attack_damage: 0,
   };
 
-  public pickupRadius = 96;
+  public readonly basePickupRadius = 92;
   public facingLeft = false;
   public isCycloning = false;
   public cycloneRadius = 0;
   public cycloneSpinAngle = 0;
 
-  private readonly baseSpeed = 215;
-  private readonly baseHpRegen = 0.6; // Légère régénération passive façon survivor
+  private readonly baseSpeed = 218;
+  private readonly baseHpRegen = 0.55;
   private readonly invulnerabilityDuration = 0.45;
   private invulnerabilityTimer = 0;
   private hitFlashTimer = 0;
@@ -57,9 +59,11 @@ export class Player {
     this.level = 1;
     this.xp = 0;
     this.xpToNext = 18;
+    this.chaosOrbs = 0;
     this.moveSpeedBonus = 0;
     this.attackSpeedBonus = 0;
     this.damageBonus = 0;
+    this.magnetBonus = 0;
     this.relics.move_speed = 0;
     this.relics.attack_speed = 0;
     this.relics.attack_damage = 0;
@@ -86,6 +90,10 @@ export class Player {
     return 1 + this.damageBonus;
   }
 
+  public getPickupRadius(): number {
+    return this.basePickupRadius * (1 + this.magnetBonus);
+  }
+
   public applyRelic(type: RelicType): { title: string; detail: string } {
     this.relics[type] += 1;
     if (type === 'move_speed') {
@@ -94,10 +102,10 @@ export class Player {
     }
     if (type === 'attack_speed') {
       this.attackSpeedBonus += 0.12;
-      return { title: 'Gemme de Célérité', detail: '+12% Vitesse d\'attaque' };
+      return { title: 'Gemme de Célérité', detail: "+12% Vitesse d'attaque" };
     }
     this.damageBonus += 0.15;
-    return { title: 'Lame de Fureur', detail: '+15% Dégâts d\'attaque' };
+    return { title: 'Lame de Fureur', detail: "+15% Dégâts d'attaque" };
   }
 
   public heal(amount: number): number {
@@ -111,8 +119,7 @@ export class Player {
     if (this.xp >= this.xpToNext) {
       this.xp -= this.xpToNext;
       this.level += 1;
-      this.xpToNext = Math.round(24 * Math.pow(1.32, this.level - 1) + this.level * 10);
-      // Petit soin de confort au passage de niveau
+      this.xpToNext = Math.round(20 * Math.pow(1.3, this.level - 1) + this.level * 12);
       this.hp = Math.min(this.maxHp, this.hp + 8);
       return true;
     }
@@ -170,7 +177,6 @@ export class Player {
   public render(ctx: CanvasRenderingContext2D, sprites: SpriteBank): void {
     ctx.save();
 
-    // Halo tourbillonnant de Cyclone sous/autour du Corgi
     if (this.isCycloning && this.cycloneRadius > 0) {
       ctx.save();
       ctx.translate(Math.round(this.x), Math.round(this.y - 6));
@@ -198,7 +204,6 @@ export class Player {
       );
       ctx.stroke();
 
-      // Lames tourbillonnantes pixel
       ctx.rotate(this.cycloneSpinAngle);
       for (let i = 0; i < 3; i++) {
         ctx.rotate((Math.PI * 2) / 3);
@@ -210,20 +215,17 @@ export class Player {
       ctx.restore();
     }
 
-    // Petit cercle au sol façon Pokémon Survivor (image_2)
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.ellipse(Math.round(this.x), Math.round(this.y + 4), 22, 10, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Ombre au sol
     ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
     ctx.beginPath();
     ctx.ellipse(Math.round(this.x), Math.round(this.y + 4), 17, 7, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Clignotement pendant l'invulnérabilité
     if (this.invulnerabilityTimer > 0 && Math.floor(this.invulnerabilityTimer * 18) % 2 === 0) {
       ctx.globalAlpha = 0.55;
     }

@@ -10,18 +10,57 @@
     <div id="app">
       <canvas id="game-canvas"></canvas>
 
-      <!-- Bouton Pause discret en haut à droite (à côté de la minimap) -->
+      <!-- Bouton Pause discret en haut à droite -->
       <button id="pause-trigger-btn" class="hud-btn" type="button" title="Pause (Échap)">
         Pause (Échap)
       </button>
+
+      <!-- Bouton contextuel pour ouvrir le Marchand d'une Citadelle nettoyée -->
+      <button id="shop-prompt-btn" class="shop-prompt hidden" type="button">
+        Ouvrir le Marchand du Chaos (E)
+      </button>
+
+      <!-- Modal Choix du Sort de Départ -->
+      <div id="starter-overlay" class="overlay" role="dialog" aria-modal="true">
+        <div class="modal modal-wide">
+          <div class="modal-badge">EXPÉDITION DE L'ATLAS</div>
+          <h1>Choisissez votre sort de départ</h1>
+          <p class="modal-subtitle">
+            Vous pourrez débloquer jusqu'à <strong>3 sorts actifs simultanés</strong> durant la run.
+            Touches <strong>1 / 2 / 3</strong> ou clic.
+          </p>
+          <div id="starter-cards" class="cards-grid"></div>
+        </div>
+      </div>
 
       <!-- Modal Level-Up -->
       <div id="levelup-overlay" class="overlay hidden" role="dialog" aria-modal="true">
         <div class="modal modal-wide">
           <div class="modal-badge">NIVEAU SUPÉRIEUR !</div>
           <h1 id="levelup-title">Niveau 2 atteint</h1>
-          <p class="modal-subtitle">Choisissez une compétence à débloquer ou améliorer (touches 1, 2, 3)</p>
+          <p class="modal-subtitle">Choisissez une amélioration (touches 1, 2, 3)</p>
           <div id="levelup-cards" class="cards-grid"></div>
+        </div>
+      </div>
+
+      <!-- Modal Marchand (Shop en Orbes de Chaos) -->
+      <div id="shop-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+        <div class="modal modal-wide modal-shop">
+          <div class="modal-badge badge-chaos">MARCHAND DE LA CITADELLE</div>
+          <h1 id="shop-title">Échoppe de l'Atlas</h1>
+          <div class="shop-balance-bar">
+            <img id="shop-chaos-icon" class="inline-pixel-icon" alt="Orbe de Chaos" />
+            <span>Vos Orbes de Chaos : <strong id="shop-chaos-count">0</strong></span>
+          </div>
+          <div id="shop-items" class="shop-grid"></div>
+          <div class="modal-actions">
+            <button id="shop-reroll-btn" class="btn btn-chaos" type="button">
+              Relancer le stock (1 Orbe de Chaos)
+            </button>
+            <button id="shop-close-btn" class="btn btn-primary" type="button">
+              Continuer l'exploration
+            </button>
+          </div>
         </div>
       </div>
 
@@ -33,7 +72,7 @@
             <section class="panel-box">
               <h2>Statistiques du Corgi</h2>
               <div id="pause-stats" class="stats-list"></div>
-              <h2 class="section-spacer">Sorts actifs</h2>
+              <h2 class="section-spacer">Sorts actifs (max 3)</h2>
               <div id="pause-skills" class="skills-summary"></div>
             </section>
 
@@ -75,7 +114,7 @@
               </div>
               <p class="controls-hint">
                 Déplacement : <strong>ZQSD / WASD / Flèches</strong><br />
-                Pause : <strong>Échap</strong> ou <strong>P</strong> • Choix niveau : <strong>1 / 2 / 3</strong>
+                Pause : <strong>Échap</strong> ou <strong>P</strong> • Marchand : <strong>E</strong> • Cartes : <strong>1 / 2 / 3</strong>
               </p>
             </section>
           </div>

@@ -2,7 +2,8 @@ import type { Vec2 } from './types';
 
 export interface InputCallbacks {
   onTogglePause: () => void;
-  onSelectLevelUpSlot: (index: number) => void;
+  onSelectCardSlot: (index: number) => void;
+  onInteract: () => void;
   onUserInteraction: () => void;
 }
 
@@ -78,8 +79,12 @@ export class Input {
       return;
     }
 
+    if (key === 'e') {
+      this.callbacks.onInteract();
+    }
+
     if (key === '1' || key === '2' || key === '3') {
-      this.callbacks.onSelectLevelUpSlot(Number(key) - 1);
+      this.callbacks.onSelectCardSlot(Number(key) - 1);
     }
 
     if (

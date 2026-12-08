@@ -19,7 +19,7 @@ import type { Projectile } from '../entities/Projectile';
 import { getSpriteBank, type SpriteBank } from '../graphics/Sprites';
 import { SkillSystem, type SkillExecutionContext } from '../skills/SkillSystem';
 import { GameUI } from '../ui/GameUI';
-import { AtlasMap } from '../world/AtlasMap';
+import { AtlasMap, type AtlasStructure } from '../world/AtlasMap';
 import { Spawner } from '../world/Spawner';
 
 const SETTINGS_STORAGE_KEY = 'corgi_atlas_survivor_settings_v1';
@@ -42,11 +42,18 @@ export class Game {
   private enemies: Enemy[] = [];
   private projectiles: Projectile[] = [];
   private pickups: Pickup[] = [];
+
+  private starterChoices: UpgradeChoice[] = [];
   private pendingLevelUpChoices: UpgradeChoice[] = [];
   private queuedLevelUps = 0;
 
-  private state: GameState = 'playing';
+  private activeBoss: Enemy | null = null;
+  private nearbyMerchant: AtlasStructure | null = null;
+  private openShopStructure: AtlasStructure | null = null;
+
+  private state: GameState = 'starter_select';
   private kills = 0;
+  private bossesDefeated = 0;
   private lastTimestamp = 0;
 
   private readonly neighborScratch: Enemy[] = [];
@@ -73,9 +80,18 @@ export class Game {
 
     this.input = new Input(this.canvas, {
       onTogglePause: () => this.togglePause(),
-      onSelectLevelUpSlot: (index) => {
-        if (this.state === 'levelup') {
+      onSelectCardSlot: (index) => {
+        if (this.state === 'starter_select') {
+          this.selectStarterSkill(index);
+        } else if (this.state === 'levelup') {
           this.chooseUpgrade(index);
+        }
+      },
+      onInteract: () => {
+        if (this.state === 'playing' && this.nearbyMerchant) {
+          this.openMerchantShop(this.nearbyMerchant);
+        } else if (this.state === 'shop') {
+          this.closeMerchantShop();
         }
       },
       onUserInteraction: () => this.audio.unlock(),
@@ -85,13 +101,25 @@ export class Game {
       onRestart: () => this.restart(),
       onResume: () => this.resume(),
       onTogglePause: () => this.togglePause(),
+      onSelectStarter: (index) => this.selectStarterSkill(index),
       onChooseUpgrade: (index) => this.chooseUpgrade(index),
+      onOpenShop: () => {
+        if (this.state === 'playing' && this.nearbyMerchant) {
+          this.openMerchantShop(this.nearbyMerchant);
+        }
+      },
+      onBuyShopItem: (index) => this.buyShopItem(index),
+      onRerollShop: () => this.rerollShop(),
+      onCloseShop: () => this.closeMerchantShop(),
       onSettingsChanged: (next) => this.updateSettings(next),
     });
 
     this.handleResize();
     window.addEventListener('resize', this.handleResize);
-    this.camera.centerOn({ x: this.player.x, y: this.player.y }, this.world.width, this.world.height);
+    this.camera.centerOn({ x: this.player.x, y: this.player.y });
+    this.world.updateStreaming(this.camera, { x: this.player.x, y: this.player.y });
+
+    this.openStarterSelection();
   }
 
   public start(): void {
@@ -100,6 +128,7 @@ export class Game {
   }
 
   public restart(): void {
+    this.world.reset();
     const center = this.world.getCenter();
     this.player.reset(center.x, center.y);
     this.enemies = [];
@@ -107,17 +136,49 @@ export class Game {
     this.pickups = [];
     this.pendingLevelUpChoices = [];
     this.queuedLevelUps = 0;
+    this.activeBoss = null;
+    this.nearbyMerchant = null;
+    this.openShopStructure = null;
     this.spawner.reset();
     this.skills.reset();
     this.effects.reset();
     this.input.reset();
     this.kills = 0;
+    this.bossesDefeated = 0;
+    this.camera.centerOn(center);
+    this.world.updateStreaming(this.camera, center);
+    this.openStarterSelection();
+  }
+
+  private openStarterSelection(): void {
+    this.state = 'starter_select';
+    this.input.reset();
+    this.starterChoices = this.skills.generateStarterChoices(this.sprites);
+    this.ui.showStarterSelect(this.starterChoices);
+  }
+
+  private selectStarterSkill(index: number): void {
+    const choice = this.starterChoices[index];
+    if (!choice || !choice.skillId) return;
+
+    this.skills.startWithSkill(choice.skillId);
+    this.starterChoices = [];
+    this.ui.hideStarterSelect();
     this.state = 'playing';
-    this.camera.centerOn(center, this.world.width, this.world.height);
-    this.ui.hideAllModals();
+    this.lastTimestamp = performance.now();
+    this.ui.showToast(
+      `EXPÉDITION LANCÉE — ${choice.title.toUpperCase()}`,
+      'Suivez la boussole dorée vers votre première Citadelle !',
+      '#f6d38b',
+      3.2
+    );
   }
 
   private togglePause(): void {
+    if (this.state === 'shop') {
+      this.closeMerchantShop();
+      return;
+    }
     if (this.state === 'playing') {
       this.state = 'paused';
       this.input.reset();
@@ -125,7 +186,8 @@ export class Game {
         this.player,
         this.skills.getUnlockedSkills(),
         this.spawner.getElapsedSeconds(),
-        this.kills
+        this.kills,
+        this.bossesDefeated
       );
     } else if (this.state === 'paused') {
       this.resume();
@@ -135,6 +197,63 @@ export class Game {
   private resume(): void {
     if (this.state !== 'paused') return;
     this.ui.hidePause();
+    this.state = 'playing';
+    this.lastTimestamp = performance.now();
+  }
+
+  private openMerchantShop(structure: AtlasStructure): void {
+    if (!structure.shopItems) {
+      structure.shopItems = this.skills.generateShopStock(this.sprites, structure.tier);
+    }
+    this.openShopStructure = structure;
+    this.state = 'shop';
+    this.input.reset();
+    this.ui.setShopPromptVisible(false);
+    this.ui.showShop(structure, structure.shopItems, this.player.chaosOrbs);
+  }
+
+  private buyShopItem(index: number): void {
+    const struct = this.openShopStructure;
+    if (!struct || !struct.shopItems) return;
+    const item = struct.shopItems[index];
+    if (!item || item.purchased || this.player.chaosOrbs < item.cost) return;
+
+    this.player.chaosOrbs -= item.cost;
+    item.purchased = true;
+
+    if (item.kind === 'relic_damage') {
+      this.player.applyRelic('attack_damage');
+    } else if (item.kind === 'relic_atk_speed') {
+      this.player.applyRelic('attack_speed');
+    } else if (item.kind === 'relic_speed') {
+      this.player.applyRelic('move_speed');
+    } else if (item.kind === 'magnet_range') {
+      this.player.magnetBonus += 0.3;
+    } else if (item.kind === 'heal_max_hp') {
+      this.player.maxHp += 30;
+      this.player.hp = this.player.maxHp;
+    } else if (item.kind === 'skill_level' && item.skillId) {
+      this.skills.unlockOrUpgrade(item.skillId);
+    }
+
+    this.audio.playLoot(this.settings);
+    this.ui.showShop(struct, struct.shopItems, this.player.chaosOrbs);
+  }
+
+  private rerollShop(): void {
+    const struct = this.openShopStructure;
+    if (!struct || this.player.chaosOrbs < 1) return;
+
+    this.player.chaosOrbs -= 1;
+    struct.shopItems = this.skills.generateShopStock(this.sprites, struct.tier);
+    this.audio.playContagion(this.settings);
+    this.ui.showShop(struct, struct.shopItems, this.player.chaosOrbs);
+  }
+
+  private closeMerchantShop(): void {
+    if (this.state !== 'shop') return;
+    this.openShopStructure = null;
+    this.ui.hideShop();
     this.state = 'playing';
     this.lastTimestamp = performance.now();
   }
@@ -176,29 +295,29 @@ export class Game {
   };
 
   private update(dt: number): void {
-    // 1. Déplacement du Corgi + caméra
+    // 1. Déplacement du Corgi + caméra infinie + streaming LRU des chunks
     const moveVec = this.input.getMoveVector();
     this.player.update(dt, moveVec, this.world);
-    this.camera.centerOn({ x: this.player.x, y: this.player.y }, this.world.width, this.world.height);
+    const playerPos = { x: this.player.x, y: this.player.y };
+
+    this.camera.centerOn(playerPos);
     this.camera.update(dt, this.settings.screenShake);
+    this.world.updateStreaming(this.camera, playerPos);
 
-    // 2. Spawner progressif (packs + Élites dorées périodiques)
-    this.spawner.update(
-      dt,
-      this.world,
-      { x: this.player.x, y: this.player.y },
-      this.enemies,
-      () => {
-        this.ui.showToast(
-          'CHAMPION ÉLITE EN APPROCHE !',
-          'Éliminez-le pour une Relique garantie',
-          '#facc15',
-          3.0
-        );
-      }
-    );
+    // 2. Déclenchement d'une Citadelle / Forteresse / Donjon quand le joueur entre dans son enceinte
+    this.checkStructureEvents(playerPos);
 
-    // 3. Indexation spatiale O(n) pour collisions, ciblage et séparation
+    // 3. Spawner progressif (PV renforcés + davantage d'Élites)
+    this.spawner.update(dt, this.world, playerPos, this.enemies, (eliteCount) => {
+      this.ui.showToast(
+        eliteCount > 1 ? `MEUTE DE ${eliteCount} ÉLITES !` : 'CHAMPION ÉLITE EN APPROCHE !',
+        'Forte chance de lâcher un Orbe de Chaos',
+        '#facc15',
+        2.8
+      );
+    });
+
+    // 4. Indexation spatiale O(n)
     this.enemyHash.clear();
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -222,20 +341,20 @@ export class Game {
       },
     };
 
-    // 4. Exécution automatique des sorts PoE
+    // 5. Exécution automatique des 3 sorts maximum
     this.skills.update(dt, skillCtx);
 
-    // 5. Mise à jour des Fireballs et collisions AoE
+    // 6. Mise à jour des projectiles (Fireball)
     for (let i = 0; i < this.projectiles.length; i++) {
       const proj = this.projectiles[i];
       if (!proj || !proj.alive) continue;
 
-      proj.update(dt, this.world, (tx, ty) => {
+      proj.update(dt, (tx, ty) => {
         this.effects.spawnBurst(tx, ty, '#f76707', 1, 10, 35, 3, 0.16);
       });
       if (!proj.alive) continue;
 
-      const hitEnemy = this.enemyHash.findNearest(proj.x, proj.y, proj.radius + 24, (e) => {
+      const hitEnemy = this.enemyHash.findNearest(proj.x, proj.y, proj.radius + 32, (e) => {
         const dist = Math.hypot(proj.x - e.x, proj.y - e.y);
         return dist <= proj.radius + e.collisionRadius;
       });
@@ -274,11 +393,16 @@ export class Game {
       }
     }
 
-    // 6. Mise à jour des ennemis (mouvement, DoT Contagion, dégâts au contact)
-    const playerPos = { x: this.player.x, y: this.player.y };
+    // 7. Mise à jour des ennemis + recyclage des monstres trop éloignés (monde infini)
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
       if (!enemy || !enemy.alive) continue;
+
+      const distToPlayer = Math.hypot(this.player.x - enemy.x, this.player.y - enemy.y);
+      if (!enemy.isBoss && distToPlayer > 1450) {
+        enemy.alive = false;
+        continue;
+      }
 
       enemy.update(dt, playerPos, this.world, this.enemyHash, this.neighborScratch, (target, dmg) => {
         this.applyEnemyDamage(target, dmg, '#e599f7', 0, 0, false, skillCtx);
@@ -307,7 +431,8 @@ export class Game {
               this.player,
               this.skills.getUnlockedSkills(),
               this.spawner.getElapsedSeconds(),
-              this.kills
+              this.kills,
+              this.bossesDefeated
             );
             return;
           }
@@ -315,20 +440,27 @@ export class Game {
       }
     }
 
-    // 7. Mise à jour et ramassage des gemmes XP, reliques et soins
+    // 8. Pickups : XP, Aimant à XP, Orbes de Chaos, Reliques rares, Soins
+    const pickupRadius = this.player.getPickupRadius();
     for (let i = 0; i < this.pickups.length; i++) {
       const pickup = this.pickups[i];
       if (!pickup || !pickup.alive) continue;
 
-      const collected = pickup.update(dt, playerPos, this.player.pickupRadius);
+      // Nettoyer les vieilles gemmes XP très loin derrière en monde infini
+      if (pickup.isXpGem() && Math.hypot(pickup.x - this.player.x, pickup.y - this.player.y) > 1900) {
+        pickup.alive = false;
+        continue;
+      }
+
+      const collected = pickup.update(dt, playerPos, pickupRadius);
       if (!collected) continue;
 
-      const relicType = pickup.getRelicType();
-      if (relicType) {
-        const info = this.player.applyRelic(relicType);
+      if (pickup.kind === 'xp_magnet') {
+        this.triggerGlobalXpMagnet();
+      } else if (pickup.kind === 'chaos_orb') {
+        this.player.chaosOrbs += pickup.value || 1;
         this.audio.playLoot(this.settings);
-        this.effects.spawnTextPop(this.player.x, this.player.y, info.detail, '#fde047');
-        this.ui.showToast(`RELIQUE : ${info.title.toUpperCase()}`, info.detail, '#fde047', 2.8);
+        this.effects.spawnTextPop(this.player.x, this.player.y, '+1 Orbe de Chaos', '#fde047');
       } else if (pickup.kind === 'health') {
         const healed = this.player.heal(pickup.value);
         this.audio.playLoot(this.settings);
@@ -339,33 +471,94 @@ export class Game {
           '#4ade80'
         );
       } else {
-        this.audio.playXp(this.settings);
-        if (this.player.addXp(pickup.value)) {
-          this.queuedLevelUps += 1;
+        const relicType = pickup.getRelicType();
+        if (relicType) {
+          const info = this.player.applyRelic(relicType);
+          this.audio.playLoot(this.settings);
+          this.effects.spawnTextPop(this.player.x, this.player.y, info.detail, '#fde047');
+          this.ui.showToast(`RELIQUE : ${info.title.toUpperCase()}`, info.detail, '#fde047', 2.8);
+        } else {
+          this.audio.playXp(this.settings);
+          if (this.player.addXp(pickup.value)) {
+            this.queuedLevelUps += 1;
+          }
         }
       }
     }
 
-    // 8. Effets & UI
+    // 9. Effets & UI
     this.effects.update(dt);
     this.ui.update(dt);
 
-    // Nettoyage des entités mortes
+    // Nettoyage
     this.projectiles = this.projectiles.filter((p) => p.alive);
     this.enemies = this.enemies.filter((e) => e.alive);
     this.pickups = this.pickups.filter((p) => p.alive);
 
-    // Limiter les gemmes XP au sol si très longue partie (fusion douce)
+    if (this.activeBoss && !this.activeBoss.alive) {
+      this.activeBoss = null;
+    }
+
+    // Plafond de sécurité sur les gemmes XP au sol
     if (this.pickups.length > 260) {
-      const excess = this.pickups.shift();
-      if (excess && !excess.isRelic() && excess.kind !== 'health') {
-        this.player.addXp(excess.value);
+      for (let i = 0; i < this.pickups.length; i++) {
+        const p = this.pickups[i];
+        if (p && p.isXpGem()) {
+          this.pickups.splice(i, 1);
+          break;
+        }
       }
     }
 
-    // Déclencher l'écran Level-Up si un niveau a été gagné
     if (this.queuedLevelUps > 0 && this.state === 'playing') {
       this.openNextLevelUp();
+    }
+  }
+
+  private checkStructureEvents(playerPos: { x: number; y: number }): void {
+    // 1. Déclencher le Boss en entrant dans une Citadelle / Forteresse / Donjon
+    if (!this.activeBoss) {
+      for (const s of this.world.getStructures()) {
+        if (s.status !== 'undiscovered') continue;
+        if (Math.hypot(playerPos.x - s.x, playerPos.y - s.y) <= s.triggerRadius) {
+          s.status = 'active';
+          const boss = this.spawner.spawnStructureBoss(s, playerPos);
+          this.enemies.push(boss);
+          this.activeBoss = boss;
+          this.camera.triggerShake(9, 0.25);
+          this.effects.spawnRing(s.x, s.y, 18, 170, '#ef4444', 0.5, 'rgba(239, 68, 68, 0.2)');
+          this.audio.playPlayerHit(this.settings);
+          this.ui.showToast(
+            `${s.name.toUpperCase()} — BOSS !`,
+            `${s.bossName} s'éveille ! Battez-le pour ouvrir le Marchand`,
+            '#f87171',
+            3.6
+          );
+          break;
+        }
+      }
+    }
+
+    // 2. Afficher le prompt d'ouverture du Marchand près d'un portail nettoyé
+    const merchant = this.world.findNearbyClearedMerchant(playerPos.x, playerPos.y, 96);
+    this.nearbyMerchant = merchant;
+    this.ui.setShopPromptVisible(Boolean(merchant), merchant?.name);
+  }
+
+  private triggerGlobalXpMagnet(): void {
+    let pulled = 0;
+    for (let i = 0; i < this.pickups.length; i++) {
+      const p = this.pickups[i];
+      if (p && p.alive && p.isXpGem()) {
+        p.forceMagnetize();
+        pulled += 1;
+      }
+    }
+    this.audio.playLevelUp(this.settings);
+    this.effects.spawnRing(this.player.x, this.player.y, 16, 260, '#38bdf8', 0.45, 'rgba(56, 189, 248, 0.14)');
+    this.effects.spawnTextPop(this.player.x, this.player.y, 'AIMANT XP !', '#7dd3fc');
+    if (pulled > 0) {
+      this.ui.showToast('AIMANT À XP ACTIVÉ !', `${pulled} gemmes d'XP aspirées`, '#38bdf8', 2.2);
     }
   }
 
@@ -386,14 +579,62 @@ export class Game {
 
     if (died) {
       this.kills += 1;
-      this.effects.spawnBurst(enemy.x, enemy.y - 6, enemy.isElite ? '#facc15' : '#e63946', 8, 40, 140, 4, 0.32);
+      this.effects.spawnBurst(
+        enemy.x,
+        enemy.y - 6,
+        enemy.isBoss ? '#f97316' : enemy.isElite ? '#facc15' : '#e63946',
+        enemy.isBoss ? 20 : 8,
+        40,
+        160,
+        enemy.isBoss ? 5 : 4,
+        0.38
+      );
 
-      // Propagation de Contagion si le monstre est tué pendant la malédiction !
       if (enemy.contagion && enemy.contagion.remaining > 0) {
         this.skills.handleContagionSpread(enemy, skillCtx);
       }
 
-      this.spawnLootForEnemy(enemy);
+      if (enemy.isBoss) {
+        this.handleBossDefeated(enemy);
+      } else {
+        this.spawnLootForEnemy(enemy);
+      }
+    }
+  }
+
+  private handleBossDefeated(boss: Enemy): void {
+    this.bossesDefeated += 1;
+    this.activeBoss = null;
+    this.camera.triggerShake(10, 0.28);
+    this.audio.playLevelUp(this.settings);
+
+    // Grosse pluie de récompenses : 3 à 5 Orbes de Chaos + grosse XP + 1 Relique
+    const chaosCount = 3 + Math.min(3, Math.floor(this.bossesDefeated / 2));
+    for (let i = 0; i < chaosCount; i++) {
+      const a = (i / chaosCount) * Math.PI * 2;
+      this.pickups.push(
+        new Pickup(boss.x + Math.cos(a) * 34, boss.y + Math.sin(a) * 34, 'chaos_orb', 1)
+      );
+    }
+    this.pickups.push(new Pickup(boss.x, boss.y, 'xp_large', boss.xpValue));
+
+    const relicTypes: readonly RelicType[] = ['move_speed', 'attack_speed', 'attack_damage'];
+    const chosenRelic = relicTypes[Math.floor(Math.random() * relicTypes.length)] ?? 'attack_damage';
+    this.pickups.push(new Pickup(boss.x + 22, boss.y - 18, chosenRelic));
+
+    // Débloquer le Marchand de cette Citadelle / Forteresse / Donjon
+    if (boss.structureId) {
+      const struct = this.world.getStructures().find((s) => s.id === boss.structureId);
+      if (struct) {
+        struct.status = 'cleared';
+        this.effects.spawnRing(struct.x, struct.y, 16, 150, '#38bdf8', 0.55, 'rgba(56, 189, 248, 0.2)');
+        this.ui.showToast(
+          `${struct.name.toUpperCase()} LIBÉRÉE !`,
+          `+${chaosCount} Orbes de Chaos ! Approchez du portail et appuyez sur E pour le Marchand`,
+          '#38bdf8',
+          4.2
+        );
+      }
     }
   }
 
@@ -403,23 +644,44 @@ export class Game {
       enemy.isElite ? 'xp_large' : enemy.archetype === 'golem' ? 'xp_medium' : 'xp_small';
     this.pickups.push(new Pickup(enemy.x, enemy.y, xpKind, enemy.xpValue));
 
-    // 2. Drop rare d'une Relique PoE (100% sur Élite, ~4.5% sur monstres normaux/golems)
-    const relicChance = enemy.isElite ? 1.0 : enemy.archetype === 'golem' ? 0.085 : 0.038;
+    // 2. Orbe de Chaos (monnaie rare du Shop)
+    const chaosChance = enemy.isElite ? 0.65 : enemy.archetype === 'golem' ? 0.025 : 0.008;
+    if (Math.random() < chaosChance) {
+      this.pickups.push(
+        new Pickup(
+          enemy.x + (Math.random() * 20 - 10),
+          enemy.y + (Math.random() * 20 - 10),
+          'chaos_orb',
+          1
+        )
+      );
+      return;
+    }
+
+    // 3. Reliques de stats (taux de drop nettement réduit pour rester rare et excitant)
+    const relicChance = enemy.isElite ? 0.25 : enemy.archetype === 'golem' ? 0.022 : 0.009;
     if (Math.random() < relicChance) {
       const types: readonly RelicType[] = ['move_speed', 'attack_speed', 'attack_damage'];
       const chosen = types[Math.floor(Math.random() * types.length)] ?? 'attack_damage';
       this.pickups.push(
         new Pickup(
-          enemy.x + (Math.random() * 24 - 12),
-          enemy.y + (Math.random() * 24 - 12),
+          enemy.x + (Math.random() * 22 - 11),
+          enemy.y + (Math.random() * 22 - 11),
           chosen
         )
       );
       return;
     }
 
-    // 3. Drop rare d'un orbe de soin (+25 PV)
-    if (Math.random() < 0.025) {
+    // 4. Aimant à XP (drop rare aspirant toute l'XP de la zone)
+    const magnetChance = enemy.isElite ? 0.14 : 0.008;
+    if (Math.random() < magnetChance) {
+      this.pickups.push(new Pickup(enemy.x - 10, enemy.y + 8, 'xp_magnet'));
+      return;
+    }
+
+    // 5. Orbe de soin rare (+25 PV)
+    if (Math.random() < 0.02) {
       this.pickups.push(new Pickup(enemy.x + 10, enemy.y - 6, 'health', 25));
     }
   }
@@ -447,6 +709,8 @@ export class Game {
       else if (choice.statType === 'max_hp') {
         this.player.maxHp += 25;
         this.player.heal(35);
+      } else if (choice.statType === 'magnet') {
+        this.player.magnetBonus += 0.3;
       }
     }
 
@@ -471,28 +735,24 @@ export class Game {
     this.ctx.save();
     this.camera.applyTransform(this.ctx);
 
-    // 1. Sol multi-biomes Atlas pré-rendu en chunks offscreen
     this.world.renderTerrain(this.ctx, this.camera);
-
-    // 2. Effets au sol (cercles Rain of Arrows, ondes Contagion, explosions Fireball)
     this.effects.renderGroundEffects(this.ctx);
 
-    // 3. Pickups au sol (XP, Reliques avec faisceau PoE, Soins)
     for (let i = 0; i < this.pickups.length; i++) {
       const p = this.pickups[i];
       if (!p || !p.alive) continue;
-      if (!this.camera.isVisible(p.x, p.y, 90)) continue;
+      if (!this.camera.isVisible(p.x, p.y, 100)) continue;
       p.render(this.ctx, this.sprites);
     }
 
-    // 4. Tri en Y (Y-sorting 3/4 façon Pokémon Survivor) : arbres, tours, ennemis, Corgi
+    // Tri en Y (Y-sorting 3/4) : grandes tours, murailles, arbres, boss, ennemis, Corgi
     this.renderables.length = 0;
     this.world.collectVisibleProps(this.camera, this.renderables);
 
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
       if (!enemy || !enemy.alive) continue;
-      if (!this.camera.isVisible(enemy.x, enemy.y, 80)) continue;
+      if (!this.camera.isVisible(enemy.x, enemy.y, 100)) continue;
       this.renderables.push({
         sortY: enemy.y,
         draw: (c) => enemy.render(c, this.sprites),
@@ -509,7 +769,6 @@ export class Game {
       this.renderables[i]?.draw(this.ctx);
     }
 
-    // 5. Projectiles & effets aériens (Arc, flèches, particules, dégâts flottants)
     for (let i = 0; i < this.projectiles.length; i++) {
       const proj = this.projectiles[i];
       if (!proj || !proj.alive) continue;
@@ -520,16 +779,20 @@ export class Game {
     this.effects.renderTopEffects(this.ctx, this.settings.showDamageNumbers);
     this.ctx.restore();
 
-    // 6. HUD écran (PV, XP, timer, biome, minimap, hotbar 5 sorts, toasts)
+    const nearestStructure = this.world.findNearestUndiscoveredStructure(this.player.x, this.player.y);
+
     this.ui.renderHud(this.ctx, {
       player: this.player,
       kills: this.kills,
+      bossesDefeated: this.bossesDefeated,
       elapsedSeconds: this.spawner.getElapsedSeconds(),
       wave: this.spawner.getWaveNumber(),
       biomeLabel: this.world.getBiomeLabelAt(this.player.x, this.player.y),
       skillSlots: this.skills.getHudSlots(),
       world: this.world,
       enemies: this.enemies,
+      activeBoss: this.activeBoss,
+      nearestStructure,
       pickups: this.pickups,
       settings: this.settings,
     });

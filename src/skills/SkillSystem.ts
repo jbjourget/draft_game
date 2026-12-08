@@ -1,7 +1,15 @@
 import type { SoundEngine } from '../engine/Audio';
 import type { EffectsSystem } from '../engine/Effects';
 import type { SpatialHash } from '../engine/SpatialHash';
-import type { GameSettings, SkillId, UpgradeChoice, Vec2 } from '../engine/types';
+import {
+  MAX_UNLOCKED_SKILLS,
+  STARTER_SKILL_IDS,
+  type GameSettings,
+  type ShopItem,
+  type SkillId,
+  type UpgradeChoice,
+  type Vec2,
+} from '../engine/types';
 import type { Enemy } from '../entities/Enemy';
 import type { Player } from '../entities/Player';
 import { Projectile } from '../entities/Projectile';
@@ -20,7 +28,7 @@ export interface SkillHudSlot {
   id: SkillId;
   name: string;
   level: number;
-  cooldownRatio: number; // 0 = prêt, 1 = vient d'être lancé
+  cooldownRatio: number;
   active: boolean;
 }
 
@@ -64,13 +72,23 @@ export class SkillSystem {
     this.cycloneActiveTimer = 0;
     this.cycloneTickTimer = 0;
     this.pendingVolleys = [];
+  }
 
-    // Fireball est l'attaque de départ niveau 1
-    this.unlockOrUpgrade('fireball');
+  public startWithSkill(id: SkillId): void {
+    this.reset();
+    this.unlockOrUpgrade(id);
   }
 
   public getSkillLevel(id: SkillId): number {
     return this.levels.get(id) ?? 0;
+  }
+
+  public getUnlockedCount(): number {
+    let count = 0;
+    for (const lv of this.levels.values()) {
+      if (lv > 0) count += 1;
+    }
+    return count;
   }
 
   public getUnlockedSkills(): Array<{ id: SkillId; level: number; name: string }> {
@@ -86,22 +104,44 @@ export class SkillSystem {
 
   public unlockOrUpgrade(id: SkillId): number {
     const current = this.levels.get(id) ?? 0;
+    if (current === 0 && this.getUnlockedCount() >= MAX_UNLOCKED_SKILLS) {
+      return 0;
+    }
     const next = Math.min(MAX_SKILL_LEVEL, current + 1);
     this.levels.set(id, next);
     if (current === 0) {
-      // Déclenchement quasi immédiat dès le déblocage pour un feedback satisfaisant !
-      this.cooldowns.set(id, 0.25);
+      this.cooldowns.set(id, 0.2);
       this.maxCooldowns.set(id, SKILL_DEFINITIONS[id].baseCooldown);
     }
     return next;
   }
 
+  public generateStarterChoices(sprites: SpriteBank): UpgradeChoice[] {
+    return STARTER_SKILL_IDS.map((id) => {
+      const def = SKILL_DEFINITIONS[id];
+      return {
+        id: `starter_${id}`,
+        kind: 'skill',
+        skillId: id,
+        title: def.name,
+        description: def.shortDesc,
+        effectText: def.levelNotes[0],
+        badgeText: 'DÉPART',
+        isNew: true,
+        iconDataUrl: sprites.skillIconUrls[id],
+      };
+    });
+  }
+
   public generateLevelUpChoices(sprites: SpriteBank): UpgradeChoice[] {
     const candidates: UpgradeChoice[] = [];
+    const atSkillCap = this.getUnlockedCount() >= MAX_UNLOCKED_SKILLS;
 
     for (const id of ALL_SKILL_IDS) {
       const level = this.getSkillLevel(id);
       if (level >= MAX_SKILL_LEVEL) continue;
+      // Limite stricte de 3 sorts débloqués simultanément
+      if (level === 0 && atSkillCap) continue;
 
       const def = SKILL_DEFINITIONS[id];
       const nextLevel = level + 1;
@@ -115,33 +155,22 @@ export class SkillSystem {
         title: def.name,
         description: def.shortDesc,
         effectText: note,
-        badgeText: isNew ? 'NOUVEAU' : `Niv. ${level} → ${nextLevel}`,
+        badgeText: isNew ? `NOUVEAU (${this.getUnlockedCount() + 1}/${MAX_UNLOCKED_SKILLS})` : `Niv. ${level} → ${nextLevel}`,
         isNew,
         iconDataUrl: sprites.skillIconUrls[id],
       });
     }
 
-    // Mélange Fisher-Yates
-    for (let i = candidates.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      const tmp = candidates[i];
-      const swap = candidates[j];
-      if (tmp && swap) {
-        candidates[i] = swap;
-        candidates[j] = tmp;
-      }
-    }
-
+    this.shuffleInPlace(candidates);
     const picked = candidates.slice(0, 3);
 
-    // Si moins de 3 sorts restent à débloquer/améliorer, compléter avec des maîtrises de stats
     const fallbackStats: UpgradeChoice[] = [
       {
         id: 'stat_damage',
         kind: 'stat',
         statType: 'damage',
         title: 'Maîtrise de Fureur',
-        description: 'Renforce la puissance brute de tous vos sorts.',
+        description: 'Renforce la puissance brute de vos 3 sorts.',
         effectText: '+18% Dégâts globaux',
         badgeText: 'PASSIF',
         isNew: false,
@@ -153,7 +182,7 @@ export class SkillSystem {
         statType: 'attack_speed',
         title: 'Maîtrise de Célérité',
         description: 'Accélère la cadence et la récupération de tous vos sorts.',
-        effectText: '+14% Vitesse d\'attaque',
+        effectText: "+14% Vitesse d'attaque",
         badgeText: 'PASSIF',
         isNew: false,
         iconDataUrl: sprites.statIconUrls.attack_speed,
@@ -163,7 +192,7 @@ export class SkillSystem {
         kind: 'stat',
         statType: 'move_speed',
         title: 'Foulée du Corgi',
-        description: 'Augmente votre agilité pour esquiver les hordes de l\'Atlas.',
+        description: "Augmente votre agilité pour esquiver les boss de l'Atlas.",
         effectText: '+12% Vitesse de déplacement',
         badgeText: 'PASSIF',
         isNew: false,
@@ -173,8 +202,8 @@ export class SkillSystem {
         id: 'stat_max_hp',
         kind: 'stat',
         statType: 'max_hp',
-        title: 'Vitalité de l\'Atlas',
-        description: 'Augmente vos points de vie maximum et vous soigne.',
+        title: "Vitalité de l'Atlas",
+        description: 'Augmente vos PV maximum et vous soigne immédiatement.',
         effectText: '+25 PV Max & Soin +35 PV',
         badgeText: 'PASSIF',
         isNew: false,
@@ -182,12 +211,91 @@ export class SkillSystem {
       },
     ];
 
+    this.shuffleInPlace(fallbackStats);
     for (const statChoice of fallbackStats) {
       if (picked.length >= 3) break;
       picked.push(statChoice);
     }
 
     return picked;
+  }
+
+  public generateShopStock(sprites: SpriteBank, structureTier: number): ShopItem[] {
+    const costScale = Math.max(0, structureTier - 1);
+    const pool: ShopItem[] = [
+      {
+        id: 'shop_blade',
+        kind: 'relic_damage',
+        title: 'Lame de Fureur',
+        description: 'Relique forgée augmentant durablement tous vos dégâts.',
+        effectText: "+15% Dégâts d'attaque",
+        cost: 2 + costScale,
+        iconDataUrl: sprites.statIconUrls.damage,
+        purchased: false,
+      },
+      {
+        id: 'shop_celerity',
+        kind: 'relic_atk_speed',
+        title: 'Gemme de Célérité',
+        description: 'Réduit le temps de recharge de vos 3 sorts.',
+        effectText: "+12% Vitesse d'attaque",
+        cost: 2 + costScale,
+        iconDataUrl: sprites.statIconUrls.attack_speed,
+        purchased: false,
+      },
+      {
+        id: 'shop_boots',
+        kind: 'relic_speed',
+        title: 'Bottes de Hâte',
+        description: 'Accroît durablement la vitesse de course du Corgi.',
+        effectText: '+10% Vitesse de déplacement',
+        cost: 2,
+        iconDataUrl: sprites.statIconUrls.move_speed,
+        purchased: false,
+      },
+      {
+        id: 'shop_magnet',
+        kind: 'magnet_range',
+        title: "Aimant de l'Atlas",
+        description: "Agrandit votre rayon permanent d'aspiration d'XP.",
+        effectText: "+30% Rayon d'aimantation XP",
+        cost: 2,
+        iconDataUrl: sprites.statIconUrls.magnet,
+        purchased: false,
+      },
+      {
+        id: 'shop_flask',
+        kind: 'heal_max_hp',
+        title: 'Flacon de Vie Divin',
+        description: 'Restaure toute votre vie et renforce votre jauge.',
+        effectText: '+30 PV Max & Soin complet',
+        cost: 1 + costScale,
+        iconDataUrl: sprites.statIconUrls.max_hp,
+        purchased: false,
+      },
+    ];
+
+    // Ajouter une offre "+1 Niveau" sur un sort débloqué non-maxé s'il en existe
+    const upgradeable = this.getUnlockedSkills().filter((s) => s.level < MAX_SKILL_LEVEL);
+    if (upgradeable.length > 0) {
+      const target = upgradeable[Math.floor(Math.random() * upgradeable.length)];
+      if (target) {
+        pool.push({
+          id: `shop_skill_${target.id}`,
+          kind: 'skill_level',
+          skillId: target.id,
+          title: `Gemme : ${target.name}`,
+          description: `Améliore immédiatement votre sort ${target.name}.`,
+          effectText: `Niv. ${target.level} → ${target.level + 1}`,
+          cost: 3 + costScale,
+          iconDataUrl: sprites.skillIconUrls[target.id],
+          purchased: false,
+        });
+      }
+    }
+
+    this.shuffleInPlace(pool);
+    return pool.slice(0, 4);
   }
 
   public getHudSlots(): SkillHudSlot[] {
@@ -212,20 +320,19 @@ export class SkillSystem {
     const atkMult = ctx.player.getAttackSpeedMultiplier();
     const dmgMult = ctx.player.getDamageMultiplier();
 
-    // 1. Mise à jour du Cyclone actif (tourbillon continu)
     const cycloneLv = this.getSkillLevel('cyclone');
     if (this.cycloneActiveTimer > 0 && cycloneLv > 0) {
       this.cycloneActiveTimer -= dt;
       this.cycloneTickTimer -= dt;
 
-      const radius = 78 + (cycloneLv - 1) * 18;
+      const radius = 82 + (cycloneLv - 1) * 18;
       ctx.player.isCycloning = true;
       ctx.player.cycloneRadius = radius;
 
       if (this.cycloneTickTimer <= 0) {
         const tickInterval = Math.max(0.14, 0.24 / Math.sqrt(atkMult));
         this.cycloneTickTimer = tickInterval;
-        const tickDmg = (13 + (cycloneLv - 1) * 5.5) * dmgMult;
+        const tickDmg = (15 + (cycloneLv - 1) * 6.5) * dmgMult;
 
         const targets = ctx.enemyHash.queryRadiusInto(
           ctx.player.x,
@@ -252,7 +359,6 @@ export class SkillSystem {
       ctx.player.cycloneRadius = 0;
     }
 
-    // 2. Mise à jour des salves différées de Rain of Arrows
     for (let i = this.pendingVolleys.length - 1; i >= 0; i--) {
       const volley = this.pendingVolleys[i];
       if (!volley) continue;
@@ -263,12 +369,10 @@ export class SkillSystem {
       }
     }
 
-    // 3. Décompte des temps de recharge et auto-cast des 5 sorts
     for (const id of ALL_SKILL_IDS) {
       const level = this.getSkillLevel(id);
       if (level <= 0) continue;
 
-      // Ne décrémente pas le cooldown de Cyclone pendant qu'il tourne déjà
       if (id === 'cyclone' && this.cycloneActiveTimer > 0) continue;
 
       const currentCd = (this.cooldowns.get(id) ?? 0) - dt;
@@ -282,23 +386,23 @@ export class SkillSystem {
 
       if (id === 'fireball') {
         fired = this.castFireball(level, dmgMult, ctx);
-        const levelCd = [0.78, 0.74, 0.7, 0.58, 0.5][level - 1] ?? 0.5;
+        const levelCd = [0.76, 0.72, 0.68, 0.56, 0.48][level - 1] ?? 0.48;
         nextCd = levelCd / atkMult;
       } else if (id === 'cyclone') {
         fired = this.castCyclone(level, ctx);
-        const levelCd = [4.6, 4.1, 3.2, 2.5, 1.5][level - 1] ?? 1.5;
+        const levelCd = [4.4, 3.9, 3.1, 2.4, 1.4][level - 1] ?? 1.4;
         nextCd = Math.max(0.6, levelCd / atkMult);
       } else if (id === 'rain_of_arrows') {
         fired = this.castRainOfArrows(level, dmgMult, ctx);
-        const levelCd = [2.9, 2.75, 2.6, 2.15, 1.9][level - 1] ?? 1.9;
+        const levelCd = [2.8, 2.6, 2.45, 2.05, 1.8][level - 1] ?? 1.8;
         nextCd = levelCd / atkMult;
       } else if (id === 'contagion') {
         fired = this.castContagion(level, dmgMult, ctx);
-        const levelCd = [3.1, 2.9, 2.65, 2.4, 2.05][level - 1] ?? 2.05;
+        const levelCd = [2.3, 2.1, 1.95, 1.75, 1.55][level - 1] ?? 1.55;
         nextCd = levelCd / atkMult;
       } else if (id === 'arc') {
         fired = this.castArc(level, dmgMult, ctx);
-        const levelCd = [2.0, 1.9, 1.55, 1.4, 1.15][level - 1] ?? 1.15;
+        const levelCd = [1.55, 1.45, 1.25, 1.15, 0.95][level - 1] ?? 0.95;
         nextCd = levelCd / atkMult;
       }
 
@@ -306,8 +410,7 @@ export class SkillSystem {
         this.cooldowns.set(id, nextCd);
         this.maxCooldowns.set(id, nextCd);
       } else {
-        // Aucun monstre à portée : réessayer brièvement
-        this.cooldowns.set(id, 0.2);
+        this.cooldowns.set(id, 0.18);
       }
     }
   }
@@ -316,7 +419,6 @@ export class SkillSystem {
     const c = deadEnemy.contagion;
     if (!c || c.remaining <= 0) return;
 
-    // Onde de choc violette Chaos visible
     ctx.effects.spawnRing(
       deadEnemy.x,
       deadEnemy.y,
@@ -332,7 +434,6 @@ export class SkillSystem {
     for (let i = 0; i < nearby.length; i++) {
       const target = nearby[i];
       if (!target || target === deadEnemy || !target.alive) continue;
-      // Propage Contagion avec durée rafraîchie !
       target.applyContagion(c.dps, c.duration, c.spreadRadius, c.spreadBurst);
       if (c.spreadBurst > 0) {
         ctx.damageEnemy(target, c.spreadBurst, '#e599f7');
@@ -344,14 +445,14 @@ export class SkillSystem {
     let targetAngle = Math.atan2(ctx.aimWorld.y - ctx.player.y, ctx.aimWorld.x - ctx.player.x);
 
     if (ctx.settings.aimMode === 'auto') {
-      const nearest = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 560);
+      const nearest = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 580);
       if (!nearest) return false;
       targetAngle = Math.atan2(nearest.y - ctx.player.y, nearest.x - ctx.player.x);
     }
 
     const count = [1, 2, 3, 4, 5][level - 1] ?? 5;
-    const baseDmg = [24, 30, 34, 44, 54][level - 1] ?? 54;
-    const splash = [38, 42, 56, 62, 78][level - 1] ?? 78;
+    const baseDmg = [26, 33, 38, 49, 62][level - 1] ?? 62;
+    const splash = [40, 46, 58, 66, 80][level - 1] ?? 80;
     const spreadStep = 0.16;
 
     for (let i = 0; i < count; i++) {
@@ -362,7 +463,7 @@ export class SkillSystem {
           ctx.player.x + Math.cos(angle) * 20,
           ctx.player.y - 6 + Math.sin(angle) * 20,
           angle,
-          490,
+          500,
           baseDmg * dmgMult,
           splash
         )
@@ -374,7 +475,7 @@ export class SkillSystem {
   }
 
   private castCyclone(level: number, ctx: SkillExecutionContext): boolean {
-    const duration = [2.2, 2.7, 2.9, 3.3, 4.0][level - 1] ?? 4.0;
+    const duration = [2.3, 2.8, 3.0, 3.4, 4.1][level - 1] ?? 4.1;
     this.cycloneActiveTimer = duration;
     this.cycloneTickTimer = 0;
     ctx.audio.playCyclone(ctx.settings);
@@ -382,12 +483,12 @@ export class SkillSystem {
   }
 
   private castRainOfArrows(level: number, dmgMult: number, ctx: SkillExecutionContext): boolean {
-    const nearest = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 500);
+    const nearest = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 520);
     if (!nearest) return false;
 
-    const radius = [74, 92, 96, 115, 132][level - 1] ?? 132;
+    const radius = [78, 96, 100, 120, 138][level - 1] ?? 138;
     const volleys = [1, 1, 2, 2, 3][level - 1] ?? 3;
-    const damage = ([36, 48, 52, 64, 78][level - 1] ?? 78) * dmgMult;
+    const damage = ([42, 54, 60, 74, 92][level - 1] ?? 92) * dmgMult;
 
     for (let v = 0; v < volleys; v++) {
       const jitterX = v === 0 ? 0 : (Math.random() * 2 - 1) * 65;
@@ -395,7 +496,6 @@ export class SkillSystem {
       const tx = nearest.x + jitterX;
       const ty = nearest.y + jitterY;
 
-      // Zone de marquage au sol + volée visuelle de flèches tombant du ciel
       ctx.effects.spawnRing(tx, ty, radius * 0.9, radius, '#38d9a9', 0.35 + v * 0.22, 'rgba(56, 217, 169, 0.12)');
       ctx.effects.spawnArrowVolley(tx, ty, radius, 12 + level * 2);
 
@@ -425,28 +525,30 @@ export class SkillSystem {
 
   private castContagion(level: number, dmgMult: number, ctx: SkillExecutionContext): boolean {
     const targetCount = [1, 1, 2, 2, 3][level - 1] ?? 3;
-    const dps = ([14, 20, 24, 30, 40][level - 1] ?? 40) * dmgMult;
-    const duration = [4.5, 5.0, 5.2, 6.0, 6.8][level - 1] ?? 6.8;
-    const spreadRadius = [105, 130, 145, 175, 210][level - 1] ?? 210;
-    const spreadBurst = ([0, 8, 16, 24, 36][level - 1] ?? 36) * dmgMult;
+    // DPS et impact initial équilibrés pour être viable en sort de départ !
+    const dps = ([19, 27, 34, 44, 58][level - 1] ?? 58) * dmgMult;
+    const initialHit = ([14, 18, 22, 28, 36][level - 1] ?? 36) * dmgMult;
+    const duration = [4.8, 5.2, 5.6, 6.2, 7.0][level - 1] ?? 7.0;
+    const spreadRadius = [115, 140, 155, 185, 220][level - 1] ?? 220;
+    const spreadBurst = ([8, 14, 22, 32, 46][level - 1] ?? 46) * dmgMult;
 
     const chosen = new Set<Enemy>();
     for (let t = 0; t < targetCount; t++) {
-      // Préférer un monstre pas encore maudit, sinon le plus proche
       let target = ctx.enemyHash.findNearest(
         ctx.player.x,
         ctx.player.y,
-        460,
+        480,
         (e) => !chosen.has(e) && !e.contagion
       );
       if (!target) {
-        target = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 460, (e) => !chosen.has(e));
+        target = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 480, (e) => !chosen.has(e));
       }
       if (!target) break;
 
       chosen.add(target);
       target.applyContagion(dps, duration, spreadRadius, spreadBurst);
-      ctx.effects.spawnRing(target.x, target.y, 8, 36, '#d05ce3', 0.25, 'rgba(174, 62, 201, 0.2)');
+      ctx.damageEnemy(target, initialHit, '#e599f7');
+      ctx.effects.spawnRing(target.x, target.y, 8, 38, '#d05ce3', 0.25, 'rgba(174, 62, 201, 0.2)');
       ctx.effects.spawnBurst(target.x, target.y, '#e599f7', 6, 25, 85, 3, 0.3);
     }
 
@@ -456,12 +558,12 @@ export class SkillSystem {
   }
 
   private castArc(level: number, dmgMult: number, ctx: SkillExecutionContext): boolean {
-    const first = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 440);
+    const first = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 460);
     if (!first) return false;
 
     const maxChains = [3, 5, 6, 8, 10][level - 1] ?? 10;
-    const bounceRange = [185, 200, 235, 255, 290][level - 1] ?? 290;
-    const baseDmg = ([26, 33, 38, 49, 60][level - 1] ?? 60) * dmgMult;
+    const bounceRange = [190, 210, 240, 260, 295][level - 1] ?? 295;
+    const baseDmg = ([28, 36, 44, 56, 70][level - 1] ?? 70) * dmgMult;
 
     const visited = new Set<Enemy>();
     const chainPoints: Vec2[] = [{ x: ctx.player.x, y: ctx.player.y - 12 }];
@@ -471,7 +573,7 @@ export class SkillSystem {
       visited.add(current);
       chainPoints.push({ x: current.x, y: current.y - 10 });
 
-      const stepDmg = baseDmg * Math.max(0.65, 1 - step * 0.04);
+      const stepDmg = baseDmg * Math.max(0.68, 1 - step * 0.04);
       ctx.damageEnemy(current, stepDmg, '#7dd3fc', 0, 0, step === 0);
       ctx.effects.spawnBurst(current.x, current.y - 8, '#38bdf8', 4, 40, 120, 3, 0.2);
 
@@ -487,5 +589,17 @@ export class SkillSystem {
     ctx.effects.spawnLightningChain(chainPoints);
     ctx.audio.playArc(ctx.settings);
     return true;
+  }
+
+  private shuffleInPlace<T>(arr: T[]): void {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const a = arr[i];
+      const b = arr[j];
+      if (a !== undefined && b !== undefined) {
+        arr[i] = b;
+        arr[j] = a;
+      }
+    }
   }
 }
