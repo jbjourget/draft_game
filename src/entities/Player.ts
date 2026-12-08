@@ -1,73 +1,156 @@
-import type { Vec2 } from '../engine/types';
-import type { Arena } from '../world/Arena';
-import { Projectile } from './Projectile';
+import type { RelicType, Vec2 } from '../engine/types';
+import { drawSprite } from '../graphics/PixelArt';
+import type { SpriteBank } from '../graphics/Sprites';
+import type { AtlasMap } from '../world/AtlasMap';
+
+export interface RelicCounts {
+  move_speed: number;
+  attack_speed: number;
+  attack_damage: number;
+}
 
 export class Player {
   public x: number;
   public y: number;
-  public readonly radius = 18;
-  public readonly maxHp = 5;
-  public hp: number;
-  public aimAngle = 0;
+  public readonly radius = 16;
 
-  private readonly speed = 250;
-  private readonly fireCooldown = 0.2;
-  private fireTimer = 0;
+  public maxHp = 100;
+  public hp = 100;
+  public level = 1;
+  public xp = 0;
+  public xpToNext = 18;
+
+  // Bonus cumulatifs des reliques + cartes de maîtrise
+  public moveSpeedBonus = 0; // +0.10 = +10%
+  public attackSpeedBonus = 0; // +0.12 = +12%
+  public damageBonus = 0; // +0.15 = +15%
+  public readonly relics: RelicCounts = {
+    move_speed: 0,
+    attack_speed: 0,
+    attack_damage: 0,
+  };
+
+  public pickupRadius = 96;
+  public facingLeft = false;
+  public isCycloning = false;
+  public cycloneRadius = 0;
+  public cycloneSpinAngle = 0;
+
+  private readonly baseSpeed = 215;
+  private readonly baseHpRegen = 0.6; // Légère régénération passive façon survivor
+  private readonly invulnerabilityDuration = 0.45;
   private invulnerabilityTimer = 0;
-  private readonly invulnerabilityDuration = 0.65;
+  private hitFlashTimer = 0;
+  private walkAnimTimer = 0;
+  private isMoving = false;
 
   constructor(startX: number, startY: number) {
     this.x = startX;
     this.y = startY;
-    this.hp = this.maxHp;
   }
 
   public reset(startX: number, startY: number): void {
     this.x = startX;
     this.y = startY;
-    this.hp = this.maxHp;
-    this.aimAngle = 0;
-    this.fireTimer = 0;
+    this.maxHp = 100;
+    this.hp = 100;
+    this.level = 1;
+    this.xp = 0;
+    this.xpToNext = 18;
+    this.moveSpeedBonus = 0;
+    this.attackSpeedBonus = 0;
+    this.damageBonus = 0;
+    this.relics.move_speed = 0;
+    this.relics.attack_speed = 0;
+    this.relics.attack_damage = 0;
+    this.facingLeft = false;
+    this.isCycloning = false;
+    this.cycloneRadius = 0;
+    this.cycloneSpinAngle = 0;
     this.invulnerabilityTimer = 0;
+    this.hitFlashTimer = 0;
+    this.walkAnimTimer = 0;
+    this.isMoving = false;
   }
 
-  public update(
-    dt: number,
-    moveVec: Vec2,
-    aimTargetWorld: Vec2,
-    wantsToFire: boolean,
-    arena: Arena,
-    projectiles: Projectile[]
-  ): void {
-    if (this.fireTimer > 0) {
-      this.fireTimer -= dt;
+  public getMoveSpeed(): number {
+    const cycloneBoost = this.isCycloning ? 1.08 : 1.0;
+    return this.baseSpeed * (1 + this.moveSpeedBonus) * cycloneBoost;
+  }
+
+  public getAttackSpeedMultiplier(): number {
+    return 1 + this.attackSpeedBonus;
+  }
+
+  public getDamageMultiplier(): number {
+    return 1 + this.damageBonus;
+  }
+
+  public applyRelic(type: RelicType): { title: string; detail: string } {
+    this.relics[type] += 1;
+    if (type === 'move_speed') {
+      this.moveSpeedBonus += 0.1;
+      return { title: 'Bottes de Hâte', detail: '+10% Vitesse de déplacement' };
     }
-    if (this.invulnerabilityTimer > 0) {
-      this.invulnerabilityTimer -= dt;
+    if (type === 'attack_speed') {
+      this.attackSpeedBonus += 0.12;
+      return { title: 'Gemme de Célérité', detail: '+12% Vitesse d\'attaque' };
+    }
+    this.damageBonus += 0.15;
+    return { title: 'Lame de Fureur', detail: '+15% Dégâts d\'attaque' };
+  }
+
+  public heal(amount: number): number {
+    const before = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + amount);
+    return Math.round(this.hp - before);
+  }
+
+  public addXp(amount: number): boolean {
+    this.xp += amount;
+    if (this.xp >= this.xpToNext) {
+      this.xp -= this.xpToNext;
+      this.level += 1;
+      this.xpToNext = Math.round(24 * Math.pow(1.32, this.level - 1) + this.level * 10);
+      // Petit soin de confort au passage de niveau
+      this.hp = Math.min(this.maxHp, this.hp + 8);
+      return true;
+    }
+    return false;
+  }
+
+  public update(dt: number, moveVec: Vec2, world: AtlasMap): void {
+    if (this.invulnerabilityTimer > 0) this.invulnerabilityTimer -= dt;
+    if (this.hitFlashTimer > 0) this.hitFlashTimer -= dt;
+
+    if (this.hp > 0 && this.hp < this.maxHp) {
+      this.hp = Math.min(this.maxHp, this.hp + this.baseHpRegen * dt);
     }
 
-    // Déplacement ZQSD / WASD borné à l'arène
-    const nextPos = arena.clampPosition(
+    this.isMoving = Math.abs(moveVec.x) > 0.01 || Math.abs(moveVec.y) > 0.01;
+    if (moveVec.x < -0.05) this.facingLeft = true;
+    else if (moveVec.x > 0.05) this.facingLeft = false;
+
+    if (this.isMoving) {
+      this.walkAnimTimer += dt * 7.5;
+    } else {
+      this.walkAnimTimer = 0;
+    }
+
+    if (this.isCycloning) {
+      this.cycloneSpinAngle += dt * 16;
+    }
+
+    const speed = this.getMoveSpeed();
+    const resolved = world.resolveObstacles(
       {
-        x: this.x + moveVec.x * this.speed * dt,
-        y: this.y + moveVec.y * this.speed * dt,
+        x: this.x + moveVec.x * speed * dt,
+        y: this.y + moveVec.y * speed * dt,
       },
       this.radius
     );
-    this.x = nextPos.x;
-    this.y = nextPos.y;
-
-    // Orientation vers le curseur de la souris
-    this.aimAngle = Math.atan2(aimTargetWorld.y - this.y, aimTargetWorld.x - this.x);
-
-    // Tir au clic gauche
-    if (wantsToFire && this.fireTimer <= 0) {
-      this.fireTimer = this.fireCooldown;
-      const muzzleDistance = 26;
-      const spawnX = this.x + Math.cos(this.aimAngle) * muzzleDistance;
-      const spawnY = this.y + Math.sin(this.aimAngle) * muzzleDistance;
-      projectiles.push(new Projectile(spawnX, spawnY, this.aimAngle));
-    }
+    this.x = resolved.x;
+    this.y = resolved.y;
   }
 
   public takeDamage(amount: number): boolean {
@@ -76,6 +159,7 @@ export class Player {
     }
     this.hp = Math.max(0, this.hp - amount);
     this.invulnerabilityTimer = this.invulnerabilityDuration;
+    this.hitFlashTimer = 0.14;
     return true;
   }
 
@@ -83,132 +167,78 @@ export class Player {
     return this.hp <= 0;
   }
 
-  public render(ctx: CanvasRenderingContext2D): void {
+  public render(ctx: CanvasRenderingContext2D, sprites: SpriteBank): void {
     ctx.save();
 
-    // Clignotement pendant les frames d'invulnérabilité
-    if (this.invulnerabilityTimer > 0) {
-      const blink = Math.floor(this.invulnerabilityTimer * 16) % 2 === 0;
-      if (blink) {
-        ctx.globalAlpha = 0.45;
+    // Halo tourbillonnant de Cyclone sous/autour du Corgi
+    if (this.isCycloning && this.cycloneRadius > 0) {
+      ctx.save();
+      ctx.translate(Math.round(this.x), Math.round(this.y - 6));
+
+      ctx.fillStyle = 'rgba(148, 197, 255, 0.13)';
+      ctx.beginPath();
+      ctx.arc(0, 0, this.cycloneRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.65)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.cycloneRadius, this.cycloneSpinAngle, this.cycloneSpinAngle + Math.PI * 0.85);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.8)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(
+        0,
+        0,
+        this.cycloneRadius * 0.78,
+        this.cycloneSpinAngle + Math.PI,
+        this.cycloneSpinAngle + Math.PI * 1.85
+      );
+      ctx.stroke();
+
+      // Lames tourbillonnantes pixel
+      ctx.rotate(this.cycloneSpinAngle);
+      for (let i = 0; i < 3; i++) {
+        ctx.rotate((Math.PI * 2) / 3);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(Math.round(this.cycloneRadius * 0.45), -3, Math.round(this.cycloneRadius * 0.48), 5);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(Math.round(this.cycloneRadius * 0.55), -1, Math.round(this.cycloneRadius * 0.35), 2);
       }
+      ctx.restore();
     }
+
+    // Petit cercle au sol façon Pokémon Survivor (image_2)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(Math.round(this.x), Math.round(this.y + 4), 22, 10, 0, 0, Math.PI * 2);
+    ctx.stroke();
 
     // Ombre au sol
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
     ctx.beginPath();
-    ctx.ellipse(this.x, this.y + 5, 22, 16, 0, 0, Math.PI * 2);
+    ctx.ellipse(Math.round(this.x), Math.round(this.y + 4), 17, 7, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.translate(this.x, this.y);
-    ctx.rotate(this.aimAngle);
-
-    const outlineColor = '#4a2208';
-    const furOrange = '#e07a2f';
-    const furLightOrange = '#ec8d42';
-    const furWhite = '#fff7eb';
-    const earPink = '#f4b69c';
-
-    // Petites pattes blanches (4 coins)
-    ctx.fillStyle = furWhite;
-    ctx.strokeStyle = outlineColor;
-    ctx.lineWidth = 1.8;
-    const paws: Array<[number, number]> = [
-      [11, -13],
-      [11, 13],
-      [-14, -12],
-      [-14, 12],
-    ];
-    for (const [px, py] of paws) {
-      ctx.beginPath();
-      ctx.ellipse(px, py, 5, 3.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+    // Clignotement pendant l'invulnérabilité
+    if (this.invulnerabilityTimer > 0 && Math.floor(this.invulnerabilityTimer * 18) % 2 === 0) {
+      ctx.globalAlpha = 0.55;
     }
 
-    // Corps allongé du Corgi (roux)
-    ctx.fillStyle = furOrange;
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.ellipse(-3, 0, 20, 13.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    const frameIdx = this.isMoving ? Math.floor(this.walkAnimTimer) % 2 : 0;
+    const bounceY = this.isMoving ? Math.abs(Math.sin(this.walkAnimTimer * Math.PI)) * -3 : 0;
+    const flip = this.isCycloning
+      ? Math.floor(this.cycloneSpinAngle / Math.PI) % 2 === 0
+      : this.facingLeft;
 
-    // Tache blanche arrière + petite queue ronde de Corgi
-    ctx.fillStyle = furWhite;
-    ctx.beginPath();
-    ctx.ellipse(-18, 0, 5, 7.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(-23, 0, 4.2, 0, Math.PI * 2);
-    ctx.fillStyle = furWhite;
-    ctx.fill();
-    ctx.stroke();
-
-    // Collerette / poitrail blanc
-    ctx.fillStyle = furWhite;
-    ctx.beginPath();
-    ctx.ellipse(7, 0, 9, 12, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Grandes oreilles pointues (gauche et droite)
-    for (const side of [-1, 1] as const) {
-      // Oreille externe rousse
-      ctx.fillStyle = furOrange;
-      ctx.strokeStyle = outlineColor;
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(7, side * 8);
-      ctx.lineTo(5, side * 25);
-      ctx.lineTo(16, side * 7);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Intérieur rose de l'oreille
-      ctx.fillStyle = earPink;
-      ctx.beginPath();
-      ctx.moveTo(8.8, side * 9.5);
-      ctx.lineTo(6.6, side * 20.5);
-      ctx.lineTo(14.2, side * 8.5);
-      ctx.closePath();
-      ctx.fill();
+    const spriteSet = this.hitFlashTimer > 0 ? sprites.corgi.flashFrames : sprites.corgi.frames;
+    const frame = spriteSet[frameIdx] ?? spriteSet[0];
+    if (frame) {
+      drawSprite(ctx, frame, this.x, this.y + 4 + bounceY, 3, flip, 0.5, 0.88);
     }
-
-    // Tête rousse
-    ctx.fillStyle = furLightOrange;
-    ctx.strokeStyle = outlineColor;
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.ellipse(11, 0, 10.5, 11, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Liste blanche sur le front + museau blanc
-    ctx.fillStyle = furWhite;
-    ctx.beginPath();
-    ctx.ellipse(14, 0, 8, 3.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.ellipse(20.5, 0, 6, 5.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Yeux sombres vifs
-    ctx.fillStyle = '#1b1410';
-    for (const side of [-1, 1] as const) {
-      ctx.beginPath();
-      ctx.arc(15, side * 5.2, 2.1, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Truffe noire au bout du museau
-    ctx.fillStyle = '#1b1410';
-    ctx.beginPath();
-    ctx.ellipse(25.5, 0, 2.3, 2.8, 0, 0, Math.PI * 2);
-    ctx.fill();
 
     ctx.restore();
   }

@@ -1,49 +1,295 @@
-import type { Vec2 } from '../engine/types';
+import type { SpatialHash } from '../engine/SpatialHash';
+import type { EnemyArchetype, Vec2 } from '../engine/types';
+import { drawSprite } from '../graphics/PixelArt';
+import type { SpriteBank } from '../graphics/Sprites';
+import type { AtlasMap } from '../world/AtlasMap';
+
+export interface ContagionState {
+  remaining: number;
+  duration: number;
+  dps: number;
+  spreadRadius: number;
+  spreadBurst: number;
+  tickAccum: number;
+}
+
+interface ArchetypeConfig {
+  baseHp: number;
+  speed: number;
+  damage: number;
+  radius: number;
+  scale: number;
+  xpValue: number;
+  isElite: boolean;
+}
+
+const ARCHETYPES: Record<EnemyArchetype, ArchetypeConfig> = {
+  slime: {
+    baseHp: 28,
+    speed: 96,
+    damage: 10,
+    radius: 14,
+    scale: 2.5,
+    xpValue: 7,
+    isElite: false,
+  },
+  bat: {
+    baseHp: 18,
+    speed: 152,
+    damage: 8,
+    radius: 12,
+    scale: 2.5,
+    xpValue: 9,
+    isElite: false,
+  },
+  golem: {
+    baseHp: 95,
+    speed: 68,
+    damage: 18,
+    radius: 19,
+    scale: 2.8,
+    xpValue: 18,
+    isElite: false,
+  },
+  elite: {
+    baseHp: 280,
+    speed: 108,
+    damage: 24,
+    radius: 24,
+    scale: 3.1,
+    xpValue: 65,
+    isElite: true,
+  },
+};
 
 export class Enemy {
   public x: number;
   public y: number;
-  public readonly size = 28;
-  public readonly collisionRadius = 15;
+  public readonly archetype: EnemyArchetype;
+  public readonly collisionRadius: number;
+  public readonly maxHp: number;
+  public hp: number;
+  public readonly contactDamage: number;
+  public readonly xpValue: number;
+  public readonly isElite: boolean;
   public alive = true;
 
-  private readonly speed = 135;
+  public contagion: ContagionState | null = null;
+  public facingLeft = false;
 
-  constructor(x: number, y: number) {
+  private readonly speed: number;
+  private readonly scale: number;
+  private hitFlashTimer = 0;
+  private slowTimer = 0;
+  private animTimer = Math.random() * 10;
+  private knockbackX = 0;
+  private knockbackY = 0;
+
+  constructor(x: number, y: number, archetype: EnemyArchetype, difficultyMultiplier: number) {
+    const cfg = ARCHETYPES[archetype];
     this.x = x;
     this.y = y;
+    this.archetype = archetype;
+    this.collisionRadius = cfg.radius;
+    this.scale = cfg.scale;
+    this.isElite = cfg.isElite;
+    this.maxHp = Math.round(cfg.baseHp * difficultyMultiplier);
+    this.hp = this.maxHp;
+    this.speed = cfg.speed * (1 + Math.min(0.45, (difficultyMultiplier - 1) * 0.14));
+    this.contactDamage = Math.round(cfg.damage * (1 + (difficultyMultiplier - 1) * 0.2));
+    this.xpValue = cfg.xpValue;
   }
 
-  public update(dt: number, target: Vec2): void {
-    const dx = target.x - this.x;
-    const dy = target.y - this.y;
-    const dist = Math.hypot(dx, dy);
+  public applyDamage(amount: number, knockX = 0, knockY = 0): boolean {
+    if (!this.alive) return false;
+    this.hp -= amount;
+    this.hitFlashTimer = 0.11;
 
-    if (dist > 0.001) {
-      this.x += (dx / dist) * this.speed * dt;
-      this.y += (dy / dist) * this.speed * dt;
+    const resist = this.isElite ? 0.2 : this.archetype === 'golem' ? 0.45 : 1.0;
+    this.knockbackX += knockX * resist;
+    this.knockbackY += knockY * resist;
+
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this.alive = false;
+      return true;
+    }
+    return false;
+  }
+
+  public applySlow(duration: number): void {
+    this.slowTimer = Math.max(this.slowTimer, duration);
+  }
+
+  public applyContagion(dps: number, duration: number, spreadRadius: number, spreadBurst: number): void {
+    if (this.contagion) {
+      this.contagion.remaining = Math.max(this.contagion.remaining, duration);
+      this.contagion.dps = Math.max(this.contagion.dps, dps);
+      this.contagion.spreadRadius = Math.max(this.contagion.spreadRadius, spreadRadius);
+      this.contagion.spreadBurst = Math.max(this.contagion.spreadBurst, spreadBurst);
+    } else {
+      this.contagion = {
+        remaining: duration,
+        duration,
+        dps,
+        spreadRadius,
+        spreadBurst,
+        tickAccum: 0,
+      };
     }
   }
 
-  public render(ctx: CanvasRenderingContext2D): void {
-    const half = this.size / 2;
+  public update(
+    dt: number,
+    target: Vec2,
+    world: AtlasMap,
+    spatialHash: SpatialHash<Enemy>,
+    neighborScratch: Enemy[],
+    onContagionTick: (enemy: Enemy, damage: number) => void
+  ): void {
+    if (!this.alive) return;
 
+    this.animTimer += dt * (this.archetype === 'bat' ? 9 : 5.5);
+    if (this.hitFlashTimer > 0) this.hitFlashTimer -= dt;
+    if (this.slowTimer > 0) this.slowTimer -= dt;
+
+    // Mise à jour de la malédiction Contagion (DoT)
+    if (this.contagion) {
+      this.contagion.remaining -= dt;
+      this.contagion.tickAccum += dt;
+      const tickInterval = 0.45;
+      while (this.contagion && this.contagion.tickAccum >= tickInterval && this.alive) {
+        this.contagion.tickAccum -= tickInterval;
+        const tickDmg = this.contagion.dps * tickInterval;
+        onContagionTick(this, tickDmg);
+      }
+      if (this.contagion && this.contagion.remaining <= 0) {
+        this.contagion = null;
+      }
+      if (!this.alive) return;
+    }
+
+    // Direction vers le joueur
+    const dx = target.x - this.x;
+    const dy = target.y - this.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    let vx = dx / dist;
+    let vy = dy / dist;
+
+    if (dx < -4) this.facingLeft = true;
+    else if (dx > 4) this.facingLeft = false;
+
+    // Séparation douce entre ennemis proches (évite l'empilement sur 1 pixel)
+    const sepRadius = this.collisionRadius * 2.1;
+    const neighbors = spatialHash.queryRadiusInto(this.x, this.y, sepRadius, neighborScratch);
+    let sepX = 0;
+    let sepY = 0;
+    let sepCount = 0;
+
+    for (let i = 0; i < neighbors.length && sepCount < 6; i++) {
+      const other = neighbors[i];
+      if (!other || other === this || !other.alive) continue;
+      const ndx = this.x - other.x;
+      const ndy = this.y - other.y;
+      const minSep = this.collisionRadius + other.collisionRadius;
+      const dSq = ndx * ndx + ndy * ndy;
+      if (dSq > 0.001 && dSq < minSep * minSep) {
+        const d = Math.sqrt(dSq);
+        const factor = (minSep - d) / minSep;
+        sepX += (ndx / d) * factor;
+        sepY += (ndy / d) * factor;
+        sepCount += 1;
+      }
+    }
+
+    const effectiveSpeed = this.speed * (this.slowTimer > 0 ? 0.55 : 1);
+    const nextX = this.x + (vx * effectiveSpeed + sepX * 95 + this.knockbackX) * dt;
+    const nextY = this.y + (vy * effectiveSpeed + sepY * 95 + this.knockbackY) * dt;
+
+    this.knockbackX *= Math.pow(0.015, dt);
+    this.knockbackY *= Math.pow(0.015, dt);
+
+    const resolved = world.resolveObstacles({ x: nextX, y: nextY }, this.collisionRadius);
+    this.x = resolved.x;
+    this.y = resolved.y;
+  }
+
+  public render(ctx: CanvasRenderingContext2D, sprites: SpriteBank): void {
     ctx.save();
-    // Ombre légère
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
-    ctx.fillRect(this.x - half + 2, this.y - half + 4, this.size, this.size);
 
-    // Carré rouge principal
-    ctx.fillStyle = '#e63946';
-    ctx.strokeStyle = '#590d16';
-    ctx.lineWidth = 2.5;
-    ctx.fillRect(this.x - half, this.y - half, this.size, this.size);
-    ctx.strokeRect(this.x - half, this.y - half, this.size, this.size);
+    // Aura dorée pulsante pour les Élites
+    if (this.isElite) {
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(Math.round(this.x), Math.round(this.y + 4), 28, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
 
-    // Détail géométrique intérieur pour un meilleur contraste
-    const inner = this.size * 0.42;
-    ctx.fillStyle = '#ff758f';
-    ctx.fillRect(this.x - inner / 2, this.y - inner / 2, inner, inner);
+    // Aura violette chaotique si affecté par Contagion
+    if (this.contagion) {
+      ctx.fillStyle = 'rgba(174, 62, 201, 0.28)';
+      ctx.strokeStyle = '#d05ce3';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(
+        Math.round(this.x),
+        Math.round(this.y + 3),
+        this.collisionRadius + 6,
+        this.collisionRadius * 0.55,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Ombre au sol
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+    ctx.beginPath();
+    ctx.ellipse(
+      Math.round(this.x),
+      Math.round(this.y + 4),
+      this.collisionRadius * 0.95,
+      this.collisionRadius * 0.42,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    const bank = sprites.enemies[this.archetype];
+    const frameIdx = Math.floor(this.animTimer) % bank.frames.length;
+    const frameSet = this.hitFlashTimer > 0 ? bank.flashFrames : bank.frames;
+    const sprite = frameSet[frameIdx] ?? frameSet[0];
+    const hoverOffset = this.archetype === 'bat' ? -8 + Math.sin(this.animTimer * 1.4) * 3 : 0;
+
+    if (sprite) {
+      drawSprite(ctx, sprite, this.x, this.y + 4 + hoverOffset, this.scale, this.facingLeft, 0.5, 0.9);
+    }
+
+    // Icône rune Contagion au-dessus de la tête
+    if (this.contagion) {
+      ctx.fillStyle = '#e599f7';
+      ctx.fillRect(Math.round(this.x - 3), Math.round(this.y - this.collisionRadius * 2.1 - 6), 6, 6);
+    }
+
+    // Barre de PV pour les élites ou ennemis déjà blessés
+    if (this.isElite || this.hp < this.maxHp) {
+      const barW = this.isElite ? 44 : 28;
+      const barH = this.isElite ? 5 : 4;
+      const bx = Math.round(this.x - barW / 2);
+      const by = Math.round(this.y - this.collisionRadius * 2.1);
+
+      ctx.fillStyle = '#111318';
+      ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+      ctx.fillStyle = this.isElite ? '#facc15' : '#ef4444';
+      ctx.fillRect(bx, by, Math.round(barW * Math.max(0, this.hp / this.maxHp)), barH);
+    }
+
     ctx.restore();
   }
 }

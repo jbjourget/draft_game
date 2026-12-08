@@ -3,17 +3,100 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Corgi Roguelike - Prototype</title>
+    <title>Corgi Atlas Survivor</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div id="app">
       <canvas id="game-canvas"></canvas>
+
+      <!-- Bouton Pause discret en haut à droite (à côté de la minimap) -->
+      <button id="pause-trigger-btn" class="hud-btn" type="button" title="Pause (Échap)">
+        Pause (Échap)
+      </button>
+
+      <!-- Modal Level-Up -->
+      <div id="levelup-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+        <div class="modal modal-wide">
+          <div class="modal-badge">NIVEAU SUPÉRIEUR !</div>
+          <h1 id="levelup-title">Niveau 2 atteint</h1>
+          <p class="modal-subtitle">Choisissez une compétence à débloquer ou améliorer (touches 1, 2, 3)</p>
+          <div id="levelup-cards" class="cards-grid"></div>
+        </div>
+      </div>
+
+      <!-- Modal Pause & Réglages -->
+      <div id="pause-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+        <div class="modal modal-pause">
+          <h1>Jeu en pause</h1>
+          <div class="pause-layout">
+            <section class="panel-box">
+              <h2>Statistiques du Corgi</h2>
+              <div id="pause-stats" class="stats-list"></div>
+              <h2 class="section-spacer">Sorts actifs</h2>
+              <div id="pause-skills" class="skills-summary"></div>
+            </section>
+
+            <section class="panel-box">
+              <h2>Réglages</h2>
+              <div class="settings-list">
+                <label class="setting-row">
+                  <span>Visée de Fireball</span>
+                  <select id="setting-aim-mode">
+                    <option value="mouse">Curseur souris</option>
+                    <option value="auto">Auto (cible proche)</option>
+                  </select>
+                </label>
+
+                <label class="setting-row">
+                  <span>Effets sonores (SFX)</span>
+                  <input id="setting-sfx" type="checkbox" checked />
+                </label>
+
+                <label class="setting-row">
+                  <span>Volume SFX</span>
+                  <input id="setting-volume" type="range" min="0" max="100" value="35" />
+                </label>
+
+                <label class="setting-row">
+                  <span>Dégâts flottants</span>
+                  <input id="setting-damage-numbers" type="checkbox" checked />
+                </label>
+
+                <label class="setting-row">
+                  <span>Secousses d'écran</span>
+                  <input id="setting-screen-shake" type="checkbox" checked />
+                </label>
+
+                <label class="setting-row">
+                  <span>Afficher la minimap</span>
+                  <input id="setting-minimap" type="checkbox" checked />
+                </label>
+              </div>
+              <p class="controls-hint">
+                Déplacement : <strong>ZQSD / WASD / Flèches</strong><br />
+                Pause : <strong>Échap</strong> ou <strong>P</strong> • Choix niveau : <strong>1 / 2 / 3</strong>
+              </p>
+            </section>
+          </div>
+
+          <div class="modal-actions">
+            <button id="resume-btn" class="btn btn-primary" type="button">Reprendre</button>
+            <button id="pause-restart-btn" class="btn btn-secondary" type="button">Recommencer</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Modal Game Over -->
       <div id="gameover-overlay" class="overlay hidden" role="dialog" aria-modal="true">
-        <div class="modal">
-          <h1>Vous êtes tombé !</h1>
-          <p id="gameover-stats">Le Corgi a vaillamment défendu l'arène.</p>
-          <button id="restart-btn" type="button">Recommencer</button>
+        <div class="modal modal-gameover">
+          <div class="modal-badge badge-danger">DÉFAITE</div>
+          <h1>Le Corgi est tombé !</h1>
+          <div id="gameover-stats" class="gameover-grid"></div>
+          <div id="gameover-build" class="skills-summary centered"></div>
+          <div class="modal-actions">
+            <button id="restart-btn" class="btn btn-primary" type="button">Recommencer</button>
+          </div>
         </div>
       </div>
     </div>

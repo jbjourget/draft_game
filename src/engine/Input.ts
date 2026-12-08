@@ -1,19 +1,26 @@
 import type { Vec2 } from './types';
 
+export interface InputCallbacks {
+  onTogglePause: () => void;
+  onSelectLevelUpSlot: (index: number) => void;
+  onUserInteraction: () => void;
+}
+
 export class Input {
   private readonly keysDown = new Set<string>();
   private readonly mousePos: Vec2 = { x: 0, y: 0 };
-  private leftMouseDown = false;
-  private leftMouseJustPressed = false;
+  private hasMovedMouse = false;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly callbacks: InputCallbacks
+  ) {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
 
     this.canvas.addEventListener('mousemove', this.onMouseMove);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
-    window.addEventListener('mouseup', this.onMouseUp);
   }
 
   public getMoveVector(): Vec2 {
@@ -35,21 +42,14 @@ export class Input {
   }
 
   public getMouseScreenPosition(): Vec2 {
+    if (!this.hasMovedMouse) {
+      return { x: this.canvas.width / 2 + 120, y: this.canvas.height / 2 };
+    }
     return { x: this.mousePos.x, y: this.mousePos.y };
-  }
-
-  public isFiring(): boolean {
-    return this.leftMouseDown || this.leftMouseJustPressed;
-  }
-
-  public endFrame(): void {
-    this.leftMouseJustPressed = false;
   }
 
   public reset(): void {
     this.keysDown.clear();
-    this.leftMouseDown = false;
-    this.leftMouseJustPressed = false;
   }
 
   private isUp(): boolean {
@@ -69,7 +69,30 @@ export class Input {
   }
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
-    this.keysDown.add(event.key.toLowerCase());
+    this.callbacks.onUserInteraction();
+    const key = event.key.toLowerCase();
+
+    if (key === 'escape' || key === 'p') {
+      event.preventDefault();
+      this.callbacks.onTogglePause();
+      return;
+    }
+
+    if (key === '1' || key === '2' || key === '3') {
+      this.callbacks.onSelectLevelUpSlot(Number(key) - 1);
+    }
+
+    if (
+      key === 'arrowup' ||
+      key === 'arrowdown' ||
+      key === 'arrowleft' ||
+      key === 'arrowright' ||
+      key === ' '
+    ) {
+      event.preventDefault();
+    }
+
+    this.keysDown.add(key);
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
@@ -84,22 +107,15 @@ export class Input {
     const rect = this.canvas.getBoundingClientRect();
     this.mousePos.x = event.clientX - rect.left;
     this.mousePos.y = event.clientY - rect.top;
+    this.hasMovedMouse = true;
   };
 
   private readonly onMouseDown = (event: MouseEvent): void => {
     window.focus();
-    if (event.button === 0) {
-      const rect = this.canvas.getBoundingClientRect();
-      this.mousePos.x = event.clientX - rect.left;
-      this.mousePos.y = event.clientY - rect.top;
-      this.leftMouseDown = true;
-      this.leftMouseJustPressed = true;
-    }
-  };
-
-  private readonly onMouseUp = (event: MouseEvent): void => {
-    if (event.button === 0) {
-      this.leftMouseDown = false;
-    }
+    this.callbacks.onUserInteraction();
+    const rect = this.canvas.getBoundingClientRect();
+    this.mousePos.x = event.clientX - rect.left;
+    this.mousePos.y = event.clientY - rect.top;
+    this.hasMovedMouse = true;
   };
 }
