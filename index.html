@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Corgi Roguelike - Prototype</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+      <div id="gameover-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+        <div class="modal">
+          <h1>Vous êtes tombé !</h1>
+          <p id="gameover-stats">Le Corgi a vaillamment défendu l'arène.</p>
+          <button id="restart-btn" type="button">Recommencer</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
