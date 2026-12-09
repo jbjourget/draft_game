@@ -149,13 +149,15 @@ export class Pickup {
     const sprite = sprites.pickups[this.kind];
     const scale = this.isCrisisFragment()
       ? 2.7
-      : this.kind === 'chaos_orb' || this.kind === 'xp_magnet'
-        ? 2.4
-        : this.isRelic()
-          ? 2.3
-          : this.kind === 'health'
-            ? 2.2
-            : 2.0;
+      : this.kind === 'chaos_orb'
+        ? 1.2
+        : this.kind === 'xp_magnet'
+          ? 2.4
+          : this.isRelic()
+            ? 2.3
+            : this.kind === 'health'
+              ? 2.2
+              : 2.0;
     drawSprite(ctx, sprite, rx, ry + 2 + bob, scale, false, 0.5, 0.9);
     ctx.restore();
   }

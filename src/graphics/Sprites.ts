@@ -1,3 +1,4 @@
+import chaosOrbAssetUrl from '../assets/chaos-orb.png';
 import type { ClassId, EnemyArchetype, PickupKind, SkillId } from '../engine/types';
 import { bakeSprite, bakeTintedSprite, type Palette } from './PixelArt';
 
@@ -1270,12 +1271,30 @@ export function getSpriteBank(): SpriteBank {
       B: '#38bdf8',
       D: '#0284c7',
     }),
-    chaos_orb: bakeSprite(CHAOS_ORB_GRID, {
-      K: '#1a1106',
-      H: '#fef3c7',
-      G: '#d99b26',
-      D: '#8a5a10',
-    }),
+    chaos_orb: (() => {
+      const fallback = bakeSprite(CHAOS_ORB_GRID, {
+        K: '#1a1106',
+        H: '#fef3c7',
+        G: '#d99b26',
+        D: '#8a5a10',
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = 26;
+      canvas.height = 26;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(fallback, 0, 0, 26, 26);
+        const img = new Image();
+        img.onload = () => {
+          ctx.clearRect(0, 0, 26, 26);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(img, 0, 0, 26, 26);
+        };
+        img.src = chaosOrbAssetUrl;
+      }
+      return canvas;
+    })(),
     move_speed: bakeSprite(BOOTS_GRID, {
       K: '#0c1f2e',
       Y: '#fde047',
@@ -1539,7 +1558,7 @@ export function getSpriteBank(): SpriteBank {
     supportIconUrl: toScaledDataUrl(supportIcon, 3),
     spiritIconUrl: toScaledDataUrl(spiritIcon, 3),
     lifeFlaskIcon,
-    chaosOrbUrl: toScaledDataUrl(pickups.chaos_orb, 3),
+    chaosOrbUrl: chaosOrbAssetUrl,
   };
 
   return cachedBank;
