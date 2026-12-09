@@ -121,7 +121,7 @@ const STRUCTURE_META: Record<
   },
   monolith: {
     name: 'Burning Monolith',
-    bossName: 'Arbiter of Ash',
+    bossName: 'Arbiter of Divinity',
     bossVariant: 'arbiter_of_ash',
     fragmentKind: null,
     beamColor: '#fde047',
@@ -389,6 +389,17 @@ export class AtlasMap {
     return null;
   }
 
+  public findNearbyUndiscoveredAltar(x: number, y: number, radius = 128): AtlasStructure | null {
+    for (let i = 0; i < this.structuresList.length; i++) {
+      const s = this.structuresList[i];
+      if (!s || s.status !== 'undiscovered') continue;
+      if (Math.hypot(x - s.x, y - s.y) <= radius) {
+        return s;
+      }
+    }
+    return null;
+  }
+
   public updateStreaming(camera: Camera, playerPos: Vec2): void {
     this.ensureStructuresAround(playerPos.x, playerPos.y, 1);
     this.revealFogAround(playerPos.x, playerPos.y, 760);
@@ -623,9 +634,7 @@ export class AtlasMap {
           ctx.strokeStyle = '#090b10';
           const label = isCleared
             ? `${s.name} — Marchand (E)`
-            : s.status === 'active'
-              ? `${s.name} (Combat !)`
-              : s.name;
+            : `${s.name} — Arène du Boss (E)`;
           ctx.strokeText(label, Math.round(s.x), Math.round(s.y - 36));
           ctx.fillStyle = isCleared ? '#7dd3fc' : s.beamColor;
           ctx.fillText(label, Math.round(s.x), Math.round(s.y - 36));

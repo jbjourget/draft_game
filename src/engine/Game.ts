@@ -17,10 +17,11 @@ import {
   type UpgradeChoice,
 } from './types';
 import { ALL_CLASS_IDS, ATLAS_TABLET_CHOICES, CLASS_DEFINITIONS } from '../entities/Classes';
-import type { Enemy } from '../entities/Enemy';
+import { Enemy, type ArenaCollisionContext } from '../entities/Enemy';
 import { Pickup } from '../entities/Pickup';
 import { Player } from '../entities/Player';
 import { EnemyProjectile, Projectile, type GroundHazard } from '../entities/Projectile';
+import { drawSprite } from '../graphics/PixelArt';
 import { getSpriteBank, type SpriteBank } from '../graphics/Sprites';
 import { MAX_SKILL_LEVEL, SPIRIT_BUFF_DEFINITIONS, SUPPORT_GEM_DEFINITIONS } from '../skills/SkillData';
 import { SkillSystem, type SkillExecutionContext } from '../skills/SkillSystem';
@@ -34,6 +35,19 @@ import { Spawner } from '../world/Spawner';
 
 const SETTINGS_STORAGE_KEY = 'exile_atlas_survivor_settings_v2';
 const RECORDS_STORAGE_KEY = 'exile_atlas_survivor_records_v1';
+
+interface BossArenaInstance {
+  structure: AtlasStructure;
+  x: number;
+  y: number;
+  radius: number;
+  pillars: Array<{ x: number; y: number; radius: number }>;
+  returnX: number;
+  returnY: number;
+  bossDefeated: boolean;
+  savedEnemies: Enemy[];
+  savedPickups: Pickup[];
+}
 
 export class Game {
   private readonly ctx: CanvasRenderingContext2D;
@@ -69,9 +83,13 @@ export class Game {
   private atlasEliteFreqMult = 1;
   private towersActivated = 0;
 
+  // Instance d'arène 1v1 isolée pour les combats de Boss
+  private activeArena: BossArenaInstance | null = null;
   private activeBoss: Enemy | null = null;
   private activeEncounter: AtlasEncounter | null = null;
+  private nearbyAltar: AtlasStructure | null = null;
   private nearbyMerchant: AtlasStructure | null = null;
+  private nearReturnPortal = false;
   private openShopStructure: AtlasStructure | null = null;
 
   private state: GameState = 'class_select';
@@ -120,13 +138,7 @@ export class Game {
           this.triggerLifeFlask();
         }
       },
-      onInteract: () => {
-        if (this.state === 'playing' && this.nearbyMerchant) {
-          this.openMerchantShop(this.nearbyMerchant);
-        } else if (this.state === 'shop') {
-          this.closeMerchantShop();
-        }
-      },
+      onInteract: () => this.handleContextInteract(),
       onDodgeRoll: () => {
         if (this.state === 'playing') {
           this.triggerDodgeRoll();
@@ -153,11 +165,7 @@ export class Game {
       onSelectClass: (classId) => this.selectClass(classId),
       onChooseUpgrade: (index) => this.chooseUpgrade(index),
       onChooseTablet: (modId) => this.chooseAtlasTablet(modId),
-      onOpenShop: () => {
-        if (this.state === 'playing' && this.nearbyMerchant) {
-          this.openMerchantShop(this.nearbyMerchant);
-        }
-      },
+      onOpenShop: () => this.handleContextInteract(),
       onBuyShopItem: (index) => this.buyShopItem(index),
       onRerollShop: () => this.rerollShop(),
       onCloseShop: () => this.closeMerchantShop(),
@@ -194,9 +202,12 @@ export class Game {
     this.atlasRelicMult = 1;
     this.atlasEliteFreqMult = 1;
     this.towersActivated = 0;
+    this.activeArena = null;
     this.activeBoss = null;
     this.activeEncounter = null;
+    this.nearbyAltar = null;
     this.nearbyMerchant = null;
+    this.nearReturnPortal = false;
     this.openShopStructure = null;
     this.spawner.reset();
     this.skills.reset();
@@ -209,6 +220,143 @@ export class Game {
     this.world.updateStreaming(this.camera, center);
     this.ui.invalidateMinimapCache();
     this.openClassSelection();
+  }
+
+  private handleContextInteract(): void {
+    if (this.state === 'shop') {
+      this.closeMerchantShop();
+      return;
+    }
+    if (this.state !== 'playing') return;
+
+    if (this.activeArena) {
+      if (this.activeArena.bossDefeated && this.nearReturnPortal) {
+        this.exitBossArena();
+      }
+      return;
+    }
+
+    if (this.nearbyAltar) {
+      this.enterBossArena(this.nearbyAltar);
+      return;
+    }
+
+    if (this.nearbyMerchant) {
+      this.openMerchantShop(this.nearbyMerchant);
+    }
+  }
+
+  private enterBossArena(structure: AtlasStructure): void {
+    const radius =
+      structure.kind === 'monolith' ? 410 : structure.kind === 'fortress' ? 360 : 350;
+
+    // Piliers tactiques dans la Citadelle de Fer (permettent d'étourdir le Gardien lors de sa charge !)
+    const pillars: Array<{ x: number; y: number; radius: number }> =
+      structure.kind === 'citadel'
+        ? [
+            { x: -145, y: -120, radius: 22 },
+            { x: 145, y: -120, radius: 22 },
+            { x: -145, y: 120, radius: 22 },
+            { x: 145, y: 120, radius: 22 },
+          ]
+        : [];
+
+    // Sauvegarder l'état du monde ouvert : aucun trash mob ne suit le joueur dans l'instance 1v1 !
+    const savedEnemies = this.enemies;
+    const savedPickups = this.pickups;
+
+    this.activeArena = {
+      structure,
+      x: 0,
+      y: 0,
+      radius,
+      pillars,
+      returnX: this.player.x,
+      returnY: this.player.y,
+      bossDefeated: false,
+      savedEnemies,
+      savedPickups,
+    };
+
+    structure.status = 'active';
+    this.nearbyAltar = null;
+    this.nearbyMerchant = null;
+    this.nearReturnPortal = false;
+    this.ui.setActionPrompt(null);
+
+    this.enemies = [];
+    this.pickups = [];
+    this.projectiles = [];
+    this.enemyProjectiles = [];
+    this.groundHazards = [];
+    this.effects.reset();
+
+    // Téléporter l'Exilé au sud de l'arène et invoquer le Boss tout au nord (opposé, 1.8s d'éveil inoffensif)
+    this.player.x = 0;
+    this.player.y = Math.round(radius * 0.64);
+
+    const bossSpawn = { x: 0, y: -Math.round(radius * 0.44) };
+    const boss = this.spawner.spawnStructureBoss(
+      structure,
+      { x: structure.x, y: structure.y },
+      bossSpawn
+    );
+    this.enemies.push(boss);
+    this.activeBoss = boss;
+
+    this.camera.centerOn({ x: this.player.x, y: this.player.y });
+    this.camera.triggerShake(8, 0.25);
+    this.audio.playBossAwaken(this.settings);
+    this.effects.spawnRing(this.player.x, this.player.y, 10, 88, '#38bdf8', 0.42, 'rgba(56, 189, 248, 0.22)', true);
+    this.effects.spawnRing(boss.x, boss.y, 18, 175, structure.beamColor, 0.65, `${structure.beamColor}33`, true);
+
+    const tip =
+      structure.kind === 'citadel'
+        ? 'Astuce : faites percuter un pilier ou le mur au Gardien pour l’étourdir !'
+        : structure.kind === 'monolith'
+          ? 'Épreuve ultime en 2 phases — esquivez ses Slams et couloirs de feu !'
+          : 'Arène 1v1 isolée — lisez les télégraphies au sol et utilisez Espace !';
+
+    this.ui.showToast(
+      `ARÈNE : ${structure.name.toUpperCase()} — ${structure.bossName.toUpperCase()}`,
+      tip,
+      structure.beamColor,
+      4.2
+    );
+  }
+
+  private exitBossArena(): void {
+    const arena = this.activeArena;
+    if (!arena) return;
+
+    arena.structure.status = 'cleared';
+    this.player.x = arena.returnX;
+    this.player.y = arena.returnY;
+
+    // Restaurer les pickups de l'Atlas et purger les mobs trop proches du point de retour
+    this.pickups = arena.savedPickups;
+    this.enemies = arena.savedEnemies.filter(
+      (e) => e.alive && Math.hypot(e.x - this.player.x, e.y - this.player.y) > 540
+    );
+    this.projectiles = [];
+    this.enemyProjectiles = [];
+    this.groundHazards = [];
+    this.activeBoss = null;
+    this.activeArena = null;
+    this.nearReturnPortal = false;
+    this.ui.setActionPrompt(null);
+
+    this.camera.centerOn({ x: this.player.x, y: this.player.y });
+    this.world.updateStreaming(this.camera, { x: this.player.x, y: this.player.y });
+    this.ui.invalidateMinimapCache();
+    this.audio.playTowerActivate(this.settings);
+    this.effects.spawnRing(this.player.x, this.player.y, 14, 110, '#38bdf8', 0.45, 'rgba(56, 189, 248, 0.2)', true);
+    this.ui.showToast(
+      `RETOUR SUR L'ATLAS — ${arena.structure.name.toUpperCase()} LIBÉRÉE`,
+      'Le Marchand du Chaos de cette Citadelle est ouvert (E) !',
+      '#38bdf8',
+      3.8
+    );
   }
 
   private openClassSelection(): void {
@@ -231,9 +379,9 @@ export class Game {
     this.audio.playLevelUp(this.settings);
     this.ui.showToast(
       `${cls.name.toUpperCase()} — ${cls.title.toUpperCase()}`,
-      'Réunissez les 3 Crisis Fragments des Citadelles pour invoquer le Burning Monolith !',
+      'Approchez d’une Citadelle et appuyez sur E pour entrer dans son Arène 1v1 !',
       cls.accentColor,
-      3.8
+      4.0
     );
   }
 
@@ -296,6 +444,9 @@ export class Game {
     this.ui.hideVictory();
     this.state = 'playing';
     this.lastTimestamp = performance.now();
+    if (this.activeArena) {
+      this.exitBossArena();
+    }
     this.ui.showToast(
       'MODE INFINI ACTIVÉ',
       "L'Atlas continue de s'étendre — testez les limites de votre build !",
@@ -312,13 +463,12 @@ export class Game {
     this.openShopStructure = structure;
     this.state = 'shop';
     this.input.reset();
-    this.ui.setShopPromptVisible(false);
+    this.ui.setActionPrompt(null);
     this.ui.showShop(structure, structure.shopItems, this.player.chaosOrbs);
   }
 
   private refreshShopEligibility(structure: AtlasStructure): void {
     if (!structure.shopItems) return;
-    // Empêcher l'achat d'une gemme déjà niveau 5 ou d'un support non attachable
     for (const item of structure.shopItems) {
       if (item.purchased) continue;
       if (item.kind === 'skill_level' && item.skillId) {
@@ -493,9 +643,20 @@ export class Game {
   };
 
   private update(dt: number): void {
-    // Confinement si un Autel de Rituel est actif
+    const arenaCtx: ArenaCollisionContext | null = this.activeArena
+      ? {
+          x: this.activeArena.x,
+          y: this.activeArena.y,
+          radius: this.activeArena.radius,
+          pillars: this.activeArena.pillars,
+        }
+      : null;
+
     const ritualConfinement =
-      this.activeEncounter && this.activeEncounter.kind === 'ritual' && this.activeEncounter.status === 'active'
+      !arenaCtx &&
+      this.activeEncounter &&
+      this.activeEncounter.kind === 'ritual' &&
+      this.activeEncounter.status === 'active'
         ? {
             x: this.activeEncounter.x,
             y: this.activeEncounter.y,
@@ -503,41 +664,52 @@ export class Game {
           }
         : null;
 
-    // 1. Déplacement de l'Exilé + caméra + streaming LRU + brouillard de guerre
+    // 1. Déplacement de l'Exilé + caméra
     const moveVec = this.input.getMoveVector();
-    this.player.update(dt, moveVec, this.world, ritualConfinement);
+    this.player.update(dt, moveVec, this.world, ritualConfinement, arenaCtx);
     const playerPos = { x: this.player.x, y: this.player.y };
 
     this.camera.centerOn(playerPos);
     this.camera.update(dt, this.settings.screenShake);
-    this.world.updateStreaming(this.camera, playerPos);
 
-    // 2. Structures (Citadelles / Monolith), Tours Précurseur, et Rencontres (Breach / Ritual)
-    this.checkStructureEvents(playerPos);
-    this.updatePrecursorTowers(dt, playerPos);
-    if (this.state !== 'playing') return;
-    this.updateLeagueEncounters(dt, playerPos);
-    if (this.state !== 'playing') return;
-
-    // 3. Spawner progressif influencé par les Tablettes Précurseur
-    this.spawner.update(
-      dt,
-      this.world,
-      playerPos,
-      this.enemies,
-      {
-        densityMultiplier: this.atlasDensityMult,
-        eliteFrequencyMultiplier: this.atlasEliteFreqMult,
-      },
-      (eliteCount) => {
-        this.ui.showToast(
-          eliteCount > 1 ? `MEUTE DE ${eliteCount} ÉLITES !` : 'CHAMPION ÉLITE EN APPROCHE !',
-          'Forte chance de lâcher un Orbe de Chaos',
-          '#facc15',
-          2.6
-        );
+    if (this.activeArena) {
+      // Dans l'instance 1v1 : vérifier proximité avec le Portail de Retour une fois le Boss vaincu
+      if (this.activeArena.bossDefeated) {
+        const near = Math.hypot(playerPos.x - this.activeArena.x, playerPos.y - this.activeArena.y) <= 125;
+        this.nearReturnPortal = near;
+        this.ui.setActionPrompt(near ? "Retourner sur l'Atlas (E)" : null);
+      } else {
+        this.nearReturnPortal = false;
+        this.ui.setActionPrompt(null);
       }
-    );
+    } else {
+      // Sur l'Atlas ouvert : streaming, structures, Tours, rencontres & Spawner mondial
+      this.world.updateStreaming(this.camera, playerPos);
+      this.checkStructureEvents(playerPos);
+      this.updatePrecursorTowers(dt, playerPos);
+      if (this.state !== 'playing') return;
+      this.updateLeagueEncounters(dt, playerPos);
+      if (this.state !== 'playing') return;
+
+      this.spawner.update(
+        dt,
+        this.world,
+        playerPos,
+        this.enemies,
+        {
+          densityMultiplier: this.atlasDensityMult,
+          eliteFrequencyMultiplier: this.atlasEliteFreqMult,
+        },
+        (eliteCount) => {
+          this.ui.showToast(
+            eliteCount > 1 ? `MEUTE DE ${eliteCount} ÉLITES !` : 'CHAMPION ÉLITE EN APPROCHE !',
+            'Forte chance de lâcher un Orbe de Chaos',
+            '#facc15',
+            2.6
+          );
+        }
+      );
+    }
 
     // 4. Indexation spatiale O(n)
     this.enemyHash.clear();
@@ -569,65 +741,101 @@ export class Game {
     // 6. Projectiles joueur (Fireball avec Fork, Chain & Ignite)
     this.updatePlayerProjectiles(dt, skillCtx);
 
-    // 7. Projectiles ennemis & Télégraphies au sol (Boss Slams, Lightning, Beams)
+    // 7. Projectiles ennemis & Télégraphies au sol (Slams, Lightning, Beams, Pools, Flame Lanes)
     if (this.updateEnemyProjectilesAndHazards(dt)) {
       return;
     }
 
-    // 8. Mise à jour des ennemis + leash des Boss abandonnés + contact joueur
+    // 8. Mise à jour des ennemis (et adds d'arène invoqués par les Boss)
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
       if (!enemy || !enemy.alive) continue;
 
-      const distToPlayer = Math.hypot(this.player.x - enemy.x, this.player.y - enemy.y);
-      if (!enemy.isBoss && distToPlayer > 1450) {
-        enemy.alive = false;
-        continue;
-      }
-
-      // Leash de Boss : si le joueur fuit très loin d'un Boss de Citadelle, le Boss se réinitialise
-      if (enemy.isBoss) {
-        const distFromHome = Math.hypot(enemy.x - enemy.homeX, enemy.y - enemy.homeY);
-        if (distToPlayer > 1150 && distFromHome > 750) {
-          this.leashAbandonedBoss(enemy);
+      if (!arenaCtx) {
+        const distToPlayer = Math.hypot(this.player.x - enemy.x, this.player.y - enemy.y);
+        if (!enemy.isBoss && distToPlayer > 1450) {
+          enemy.alive = false;
           continue;
         }
       }
 
-      enemy.update(dt, playerPos, this.world, this.enemyHash, this.neighborScratch, {
-        onContagionTick: (target, dmg) => {
-          this.applyEnemyDamage(target, dmg, '#e599f7', 0, 0, false, skillCtx);
+      enemy.update(
+        dt,
+        playerPos,
+        this.world,
+        this.enemyHash,
+        this.neighborScratch,
+        {
+          onContagionTick: (target, dmg) => {
+            this.applyEnemyDamage(target, dmg, '#e599f7', 0, 0, false, skillCtx);
+          },
+          onIgniteTick: (target, dmg) => {
+            this.applyEnemyDamage(target, dmg, '#fb923c', 0, 0, false, skillCtx);
+          },
+          onSpawnEnemyProjectile: (x, y, angle, speed, damage, color, radius) => {
+            this.enemyProjectiles.push(new EnemyProjectile(x, y, angle, speed, damage, color, radius));
+          },
+          onSpawnGroundHazard: (hazard) => {
+            this.groundHazards.push(hazard);
+          },
+          onBossTelegraphSound: () => {
+            this.audio.playBossTelegraph(this.settings);
+          },
+          onSummonAdds: (x, y, archetype, count) => {
+            this.summonArenaBossAdds(x, y, archetype, count);
+          },
+          onBossStunned: (boss) => {
+            this.camera.triggerShake(10, 0.25);
+            this.audio.playExplosion(this.settings);
+            this.effects.spawnRing(boss.x, boss.y, 12, 95, '#fde047', 0.35, 'rgba(253, 224, 71, 0.2)', true);
+            this.effects.spawnTextPop(boss.x, boss.y - 20, 'ÉTOURDI !', '#fde047');
+          },
+          onBossPhaseTwo: (boss) => {
+            this.camera.triggerShake(12, 0.35);
+            this.audio.playBossAwaken(this.settings);
+            this.effects.spawnRing(boss.x, boss.y, 18, 280, '#fde047', 0.6, 'rgba(249, 115, 22, 0.22)', true);
+            this.effects.spawnBurst(boss.x, boss.y, '#fb923c', 26, 70, 220, 5, 0.5, true);
+            // Onde de choc sans dégâts qui repousse doucement le joueur à distance sûre
+            const pdx = this.player.x - boss.x;
+            const pdy = this.player.y - boss.y;
+            const pd = Math.hypot(pdx, pdy) || 1;
+            if (pd < 220) {
+              this.player.x = boss.x + (pdx / pd) * 220;
+              this.player.y = boss.y + (pdy / pd) * 220;
+            }
+            this.ui.showToast(
+              'ARBITER OF DIVINITY — PHASE II !',
+              'Colère Divine : couloirs de feu & double Slams !',
+              '#fde047',
+              3.8
+            );
+          },
         },
-        onIgniteTick: (target, dmg) => {
-          this.applyEnemyDamage(target, dmg, '#fb923c', 0, 0, false, skillCtx);
-        },
-        onSpawnEnemyProjectile: (x, y, angle, speed, damage, color, radius) => {
-          this.enemyProjectiles.push(new EnemyProjectile(x, y, angle, speed, damage, color, radius));
-        },
-        onSpawnGroundHazard: (hazard) => {
-          this.groundHazards.push(hazard);
-        },
-        onBossTelegraphSound: () => {
-          this.audio.playBossTelegraph(this.settings);
-        },
-      });
+        arenaCtx
+      );
 
       if (!enemy.alive) continue;
 
       const dist = Math.hypot(this.player.x - enemy.x, this.player.y - enemy.y);
-      if (dist <= this.player.radius + enemy.collisionRadius) {
+      if (!enemy.isHarmlessToTouch() && dist <= this.player.radius + enemy.collisionRadius) {
         if (this.damagePlayer(enemy.contactDamage, false)) {
           return;
         }
       }
     }
 
-    // 9. Pickups : XP, Aimant, Orbes de Chaos, Reliques, Crisis Fragments, Soins
+    // 9. Pickups
     this.updatePickups(dt, playerPos);
 
-    // 10. Effets visuels & particules d'ambiance par biome + UI
-    const currentBiome = this.world.getBiomeAt(playerPos.x, playerPos.y);
-    this.effects.update(dt, this.camera, currentBiome);
+    // 10. Effets visuels & particules d'ambiance
+    const ambientBiome = this.activeArena
+      ? this.activeArena.structure.kind === 'dungeon' || this.activeArena.structure.kind === 'monolith'
+        ? 'corrupted'
+        : this.activeArena.structure.kind === 'fortress'
+          ? 'desert'
+          : 'highlands'
+      : this.world.getBiomeAt(playerPos.x, playerPos.y);
+    this.effects.update(dt, this.camera, ambientBiome);
     this.ui.update(dt);
 
     // Nettoyage
@@ -637,7 +845,6 @@ export class Game {
     this.enemies = this.enemies.filter((e) => e.alive);
     this.pickups = this.pickups.filter((p) => p.alive);
 
-    // Sélectionner le Boss actif le plus proche pour la barre de Boss HUD
     this.activeBoss = this.findClosestActiveBoss(playerPos);
 
     if (this.pickups.length > 260) {
@@ -655,6 +862,30 @@ export class Game {
     }
   }
 
+  private summonArenaBossAdds(x: number, y: number, archetype: 'cultist' | 'bat', count: number): void {
+    const arena = this.activeArena;
+    if (!arena) return;
+
+    // Plafonner à 4 adds simultanés dans l'arène 1v1 pour garder le combat lisible
+    let liveAdds = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e && e.alive && !e.isBoss) liveAdds += 1;
+    }
+    const toSpawn = Math.max(0, Math.min(count, 4 - liveAdds));
+    if (toSpawn <= 0) return;
+
+    const diff = this.spawner.getDifficultyMultiplier({ x: arena.structure.x, y: arena.structure.y });
+    for (let i = 0; i < toSpawn; i++) {
+      const angle = (i / toSpawn) * Math.PI * 2 + Math.random() * 0.8;
+      const sx = Math.max(-arena.radius * 0.72, Math.min(arena.radius * 0.72, x + Math.cos(angle) * 110));
+      const sy = Math.max(-arena.radius * 0.72, Math.min(arena.radius * 0.72, y + Math.sin(angle) * 110));
+      this.enemies.push(new Enemy(sx, sy, archetype, diff * 0.78));
+      this.effects.spawnRing(sx, sy, 8, 42, '#c084fc', 0.35, 'rgba(192, 132, 252, 0.2)', true);
+    }
+    this.audio.playBreachOpen(this.settings);
+  }
+
   private updatePlayerProjectiles(dt: number, skillCtx: SkillExecutionContext): void {
     const forkedToAdd: Projectile[] = [];
 
@@ -667,7 +898,7 @@ export class Game {
       });
       if (!proj.alive) continue;
 
-      const hitEnemy = this.enemyHash.findNearest(proj.x, proj.y, proj.radius + 32, (e) => {
+      const hitEnemy = this.enemyHash.findNearest(proj.x, proj.y, proj.radius + 36, (e) => {
         if (proj.hitEnemies.has(e)) return false;
         const dist = Math.hypot(proj.x - e.x, proj.y - e.y);
         return dist <= proj.radius + e.collisionRadius;
@@ -697,7 +928,6 @@ export class Game {
           const mult = target === hitEnemy ? 1 : 0.72;
           const hitDmg = proj.damage * mult;
 
-          // Fireball applique Ignite (brûlure 3s)
           target.applyIgnite(hitDmg * 0.35 * proj.ailmentMult, 3.0 * proj.ailmentMult);
           this.applyEnemyDamage(
             target,
@@ -710,7 +940,6 @@ export class Game {
           );
         }
 
-        // Gemme de Support : Fork (se scinde en 2 projectiles divergents)
         if (proj.canFork) {
           const baseAngle = proj.getAngle();
           for (const delta of [-0.42, 0.42]) {
@@ -733,7 +962,6 @@ export class Game {
           }
         }
 
-        // Gemme de Support : Chain (ricoche vers un ennemi proche non touché)
         if (proj.remainingChains > 0) {
           const nextTarget = this.enemyHash.findNearest(
             proj.x,
@@ -759,7 +987,6 @@ export class Game {
   }
 
   private updateEnemyProjectilesAndHazards(dt: number): boolean {
-    // 1. Projectiles ennemis (esquivables par Dodge Roll)
     for (let i = 0; i < this.enemyProjectiles.length; i++) {
       const ep = this.enemyProjectiles[i];
       if (!ep || !ep.alive) continue;
@@ -775,7 +1002,6 @@ export class Game {
       }
     }
 
-    // 2. Télégraphies au sol (Boss Slams, Lightning Strikes, Rotating Beams)
     for (let i = 0; i < this.groundHazards.length; i++) {
       const h = this.groundHazards[i];
       if (!h || !h.alive) continue;
@@ -804,6 +1030,22 @@ export class Game {
             if (d <= h.radius + this.player.radius * 0.4) {
               if (this.damagePlayer(h.damage, h.ignoresDodge)) return true;
             }
+          } else if (h.kind === 'lane' && h.x2 !== undefined && h.y2 !== undefined) {
+            this.camera.triggerShake(6, 0.2);
+            this.audio.playExplosion(this.settings);
+            if (
+              this.pointNearSegment(
+                this.player.x,
+                this.player.y,
+                h.x,
+                h.y,
+                h.x2,
+                h.y2,
+                (h.beamWidth ?? 48) * 0.48 + this.player.radius * 0.5
+              )
+            ) {
+              if (this.damagePlayer(h.damage, h.ignoresDodge)) return true;
+            }
           }
         }
       } else {
@@ -825,6 +1067,15 @@ export class Game {
               )
             ) {
               if (this.damagePlayer(h.damage, h.ignoresDodge)) return true;
+            }
+          }
+        } else if (h.kind === 'pool') {
+          h.beamTickAccum = (h.beamTickAccum ?? 0) + dt;
+          if (h.beamTickAccum >= 0.45) {
+            h.beamTickAccum = 0;
+            const d = Math.hypot(this.player.x - h.x, this.player.y - h.y);
+            if (d <= h.radius) {
+              if (this.damagePlayer(h.damage, false)) return true;
             }
           }
         }
@@ -877,7 +1128,11 @@ export class Game {
       const pickup = this.pickups[i];
       if (!pickup || !pickup.alive) continue;
 
-      if (pickup.isXpGem() && Math.hypot(pickup.x - this.player.x, pickup.y - this.player.y) > 1900) {
+      if (
+        !this.activeArena &&
+        pickup.isXpGem() &&
+        Math.hypot(pickup.x - this.player.x, pickup.y - this.player.y) > 1900
+      ) {
         pickup.alive = false;
         continue;
       }
@@ -937,14 +1192,17 @@ export class Game {
 
     const count = this.player.crisisFragments.size;
     if (count >= 3) {
-      const monolith = this.world.spawnBurningMonolithNear({ x: this.player.x, y: this.player.y });
+      const spawnOrigin = this.activeArena
+        ? { x: this.activeArena.returnX, y: this.activeArena.returnY }
+        : { x: this.player.x, y: this.player.y };
+      const monolith = this.world.spawnBurningMonolithNear(spawnOrigin);
       this.camera.triggerShake(11, 0.35);
       this.ui.invalidateMinimapCache();
       this.ui.showToast(
         'BURNING MONOLITH RÉVÉLÉ !',
-        `Suivez la boussole dorée vers ${monolith.name} pour affronter l'Arbiter of Ash !`,
+        `Retournez sur l'Atlas et suivez la boussole dorée vers ${monolith.name} (Arbiter of Divinity) !`,
         '#fde047',
-        5.0
+        5.2
       );
     } else {
       this.ui.showToast(
@@ -957,32 +1215,19 @@ export class Game {
   }
 
   private checkStructureEvents(playerPos: { x: number; y: number }): void {
-    // Autorise l'activation d'une Citadelle même si un ancien Boss a été abandonné au loin
-    const structures = this.world.getStructures();
-    for (let i = 0; i < structures.length; i++) {
-      const s = structures[i];
-      if (!s || s.status !== 'undiscovered') continue;
-      if (Math.hypot(playerPos.x - s.x, playerPos.y - s.y) <= s.triggerRadius) {
-        s.status = 'active';
-        const boss = this.spawner.spawnStructureBoss(s, playerPos);
-        this.enemies.push(boss);
-        this.activeBoss = boss;
-        this.camera.triggerShake(9, 0.25);
-        this.effects.spawnRing(s.x, s.y, 18, 180, s.beamColor, 0.55, `${s.beamColor}33`, true);
-        this.audio.playBossAwaken(this.settings);
-        this.ui.showToast(
-          `${s.name.toUpperCase()} — BOSS !`,
-          `${s.bossName} s'éveille ! Esquivez ses attaques télégraphiées (Espace)`,
-          s.beamColor,
-          3.8
-        );
-        break;
-      }
-    }
-
+    // Plus de spawn surprise du Boss ! Interaction volontaire sur E près de l'Autel
+    const altar = this.world.findNearbyUndiscoveredAltar(playerPos.x, playerPos.y, 130);
     const merchant = this.world.findNearbyClearedMerchant(playerPos.x, playerPos.y, 98);
+    this.nearbyAltar = altar;
     this.nearbyMerchant = merchant;
-    this.ui.setShopPromptVisible(Boolean(merchant), merchant?.name);
+
+    if (altar) {
+      this.ui.setActionPrompt(`Entrer dans l'Arène : ${altar.name} (E)`);
+    } else if (merchant) {
+      this.ui.setActionPrompt(`Marchand : ${merchant.name} (E)`);
+    } else {
+      this.ui.setActionPrompt(null);
+    }
   }
 
   private updatePrecursorTowers(dt: number, playerPos: { x: number; y: number }): void {
@@ -1053,8 +1298,14 @@ export class Game {
               3.2
             );
           }
-          // Première vague immédiate
-          this.spawner.spawnEncounterWave(this.world, enc, enc.maxRadius, enc.kind === 'breach' ? 7 : 6, enc.kind, this.enemies);
+          this.spawner.spawnEncounterWave(
+            this.world,
+            enc,
+            enc.maxRadius,
+            enc.kind === 'breach' ? 7 : 6,
+            enc.kind,
+            this.enemies
+          );
         }
       } else if (enc.status === 'active') {
         enc.timer -= dt;
@@ -1078,11 +1329,9 @@ export class Game {
           enc.status = 'completed';
           this.activeEncounter = null;
           if (enc.kind === 'breach') {
-            // Bonus final de Brèche : 1 Orbe de Chaos garanti
             this.spawnRarePickup(enc.x, enc.y, 'chaos_orb', 1);
             this.ui.showToast('BRÈCHE REFERMÉE !', '+1 Orbe de Chaos bonus au centre', '#d8b4fe', 2.8);
           } else {
-            // Récompense gratuite du Rituel : choix de 3 cartes (Support / Spirit / Passif)
             this.openRitualRewardModal();
             return;
           }
@@ -1098,25 +1347,6 @@ export class Game {
     this.input.reset();
     this.audio.playLevelUp(this.settings);
     this.ui.showLevelUp(this.player.level, this.pendingLevelUpChoices, this.levelUpModalHeading);
-  }
-
-  private leashAbandonedBoss(boss: Enemy): void {
-    boss.alive = false;
-    if (boss.structureId) {
-      const struct = this.world.getStructures().find((s) => s.id === boss.structureId);
-      if (struct && struct.status === 'active') {
-        struct.status = 'undiscovered';
-      }
-    }
-    if (this.activeBoss === boss) {
-      this.activeBoss = null;
-    }
-    this.ui.showToast(
-      'BOSS REPLIÉ',
-      `${boss.bossName ?? 'Le Boss'} est retourné dans son sanctuaire.`,
-      '#94a3b8',
-      2.4
-    );
   }
 
   private findClosestActiveBoss(playerPos: { x: number; y: number }): Enemy | null {
@@ -1165,6 +1395,7 @@ export class Game {
     if (!enemy.alive) return;
 
     const { died, finalDamage } = enemy.applyDamage(damage, knockX, knockY);
+    if (finalDamage <= 0) return;
     this.effects.spawnDamageNumber(enemy.x, enemy.y, finalDamage, color, big);
     this.audio.playEnemyHit(this.settings);
 
@@ -1201,6 +1432,17 @@ export class Game {
     this.camera.triggerShake(11, 0.3);
     this.audio.playLevelUp(this.settings);
 
+    // Nettoyer les adds restants et hazards de l'arène dès la mort du Boss
+    if (this.activeArena) {
+      this.activeArena.bossDefeated = true;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e && !e.isBoss) e.alive = false;
+      }
+      this.enemyProjectiles = [];
+      this.groundHazards = [];
+    }
+
     const chaosCount = 2 + Math.min(2, Math.floor(this.bossesDefeated / 2));
     for (let i = 0; i < chaosCount; i++) {
       const a = (i / chaosCount) * Math.PI * 2;
@@ -1214,48 +1456,49 @@ export class Game {
       this.spawnRarePickup(boss.x + 26, boss.y - 18, chosenRelic, 0);
     }
 
-    if (boss.structureId) {
-      const struct = this.world.getStructures().find((s) => s.id === boss.structureId);
-      if (struct) {
-        struct.status = 'cleared';
-        this.effects.spawnRing(struct.x, struct.y, 16, 170, '#38bdf8', 0.55, 'rgba(56, 189, 248, 0.2)', true);
+    const struct =
+      this.activeArena?.structure ??
+      (boss.structureId ? this.world.getStructures().find((s) => s.id === boss.structureId) : null);
 
-        // Si c'est le Boss final (Arbiter of Ash du Burning Monolith) -> VICTOIRE !
-        if (struct.kind === 'monolith' && !this.victoryAchieved) {
-          this.victoryAchieved = true;
-          this.saveRunRecords(true);
-          this.audio.playVictory(this.settings);
-          this.state = 'victory';
-          this.input.reset();
-          this.ui.showVictory(
-            this.player,
-            this.skills.getUnlockedSkills(),
-            this.spawner.getElapsedSeconds(),
-            this.kills,
-            this.bossesDefeated,
-            this.records
-          );
-          return;
-        }
+    if (struct) {
+      struct.status = 'cleared';
+      this.effects.spawnRing(0, 0, 16, 170, '#38bdf8', 0.55, 'rgba(56, 189, 248, 0.2)', true);
 
-        // Sinon lâcher le Crisis Fragment de ce type de Citadelle si pas encore possédé
-        if (struct.fragmentKind && !this.player.crisisFragments.has(struct.fragmentKind)) {
-          const fragPickup: PickupKind =
-            struct.fragmentKind === 'iron'
-              ? 'fragment_iron'
-              : struct.fragmentKind === 'copper'
-                ? 'fragment_copper'
-                : 'fragment_corrupted';
-          this.spawnRarePickup(boss.x - 24, boss.y - 16, fragPickup, 1);
-        }
-
-        this.ui.showToast(
-          `${struct.name.toUpperCase()} LIBÉRÉE !`,
-          `+${chaosCount} Orbes de Chaos ! Approchez du portail (E) pour le Marchand`,
-          '#38bdf8',
-          4.2
+      // Si c'est le Boss final (Arbiter of Divinity du Burning Monolith) -> VICTOIRE !
+      if (struct.kind === 'monolith' && !this.victoryAchieved) {
+        this.victoryAchieved = true;
+        this.saveRunRecords(true);
+        this.audio.playVictory(this.settings);
+        this.state = 'victory';
+        this.input.reset();
+        this.ui.showVictory(
+          this.player,
+          this.skills.getUnlockedSkills(),
+          this.spawner.getElapsedSeconds(),
+          this.kills,
+          this.bossesDefeated,
+          this.records
         );
+        return;
       }
+
+      // Lâcher le Crisis Fragment de ce type de Citadelle si pas encore possédé
+      if (struct.fragmentKind && !this.player.crisisFragments.has(struct.fragmentKind)) {
+        const fragPickup: PickupKind =
+          struct.fragmentKind === 'iron'
+            ? 'fragment_iron'
+            : struct.fragmentKind === 'copper'
+              ? 'fragment_copper'
+              : 'fragment_corrupted';
+        this.spawnRarePickup(boss.x - 24, boss.y - 16, fragPickup, 1);
+      }
+
+      this.ui.showToast(
+        `${boss.bossName?.toUpperCase() ?? 'BOSS'} VAINCU !`,
+        "Ramassez votre butin puis empruntez le Portail au centre (E) pour revenir sur l'Atlas",
+        '#38bdf8',
+        4.6
+      );
     }
   }
 
@@ -1285,7 +1528,9 @@ export class Game {
       this.pickups.push(new Pickup(enemy.x, enemy.y, xpKind, enemy.xpValue));
     }
 
-    // 2. Orbes de Chaos (taux réduit pour valoriser les Citadelles, Élites & Tablettes)
+    // Les adds invoqués par un Boss en arène ne lâchent pas de loot rare infini
+    if (this.activeArena) return;
+
     const breachBoost = enemy.isBreachEnemy ? 1.6 : 1;
     const chaosChance =
       (enemy.isElite ? 0.32 : enemy.archetype === 'golem' ? 0.012 : 0.003) *
@@ -1301,7 +1546,6 @@ export class Game {
       return;
     }
 
-    // 3. Reliques rares (nettement moins fréquentes pour éviter le snowball gratuit)
     const relicChance =
       (enemy.isElite ? 0.1 : enemy.archetype === 'golem' ? 0.008 : 0.0025) * this.atlasRelicMult;
     if (Math.random() < relicChance) {
@@ -1316,14 +1560,12 @@ export class Game {
       return;
     }
 
-    // 4. Aimant à XP (rare)
     const magnetChance = enemy.isElite ? 0.06 : 0.003;
     if (Math.random() < magnetChance) {
       this.pickups.push(new Pickup(enemy.x - 10, enemy.y + 8, 'xp_magnet'));
       return;
     }
 
-    // 5. Orbe de soin rare (le Flacon de Vie reste la source principale de soin)
     if (Math.random() < 0.008) {
       this.pickups.push(new Pickup(enemy.x + 10, enemy.y - 6, 'health', 25));
     }
@@ -1377,6 +1619,158 @@ export class Game {
     }
   }
 
+  private renderBossArenaFloor(ctx: CanvasRenderingContext2D, arena: BossArenaInstance): void {
+    const { x, y, radius, structure } = arena;
+    const kind = structure.kind;
+
+    ctx.save();
+    // Halo extérieur d'ambiance autour de l'arène flottante
+    const outerGlow = ctx.createRadialGradient(x, y, radius * 0.65, x, y, radius + 160);
+    if (kind === 'monolith') {
+      outerGlow.addColorStop(0, 'rgba(234, 88, 12, 0.28)');
+      outerGlow.addColorStop(1, 'rgba(18, 10, 8, 0)');
+    } else if (kind === 'citadel') {
+      outerGlow.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
+      outerGlow.addColorStop(1, 'rgba(7, 12, 20, 0)');
+    } else if (kind === 'fortress') {
+      outerGlow.addColorStop(0, 'rgba(251, 146, 60, 0.22)');
+      outerGlow.addColorStop(1, 'rgba(16, 11, 7, 0)');
+    } else {
+      outerGlow.addColorStop(0, 'rgba(244, 63, 94, 0.24)');
+      outerGlow.addColorStop(1, 'rgba(16, 6, 12, 0)');
+    }
+    ctx.fillStyle = outerGlow;
+    ctx.beginPath();
+    ctx.arc(x, y, radius + 160, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sol principal du colisée
+    const floorGrad = ctx.createRadialGradient(x, y, 20, x, y, radius);
+    if (kind === 'citadel') {
+      floorGrad.addColorStop(0, '#1e2836');
+      floorGrad.addColorStop(1, '#101620');
+    } else if (kind === 'fortress') {
+      floorGrad.addColorStop(0, '#362920');
+      floorGrad.addColorStop(1, '#1b140f');
+    } else if (kind === 'dungeon') {
+      floorGrad.addColorStop(0, '#2a1520');
+      floorGrad.addColorStop(1, '#14090f');
+    } else {
+      // Burning Monolith : sanctuaire solaire en pierre brûlée dorée
+      floorGrad.addColorStop(0, '#3a2417');
+      floorGrad.addColorStop(0.65, '#251711');
+      floorGrad.addColorStop(1, '#160d0a');
+    }
+    ctx.fillStyle = floorGrad;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Dallage radial & cercles runiques gravés
+    ctx.strokeStyle = 'rgba(255, 235, 200, 0.08)';
+    ctx.lineWidth = 2;
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 6) {
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(a) * 48, y + Math.sin(a) * 48);
+      ctx.lineTo(x + Math.cos(a) * (radius - 12), y + Math.sin(a) * (radius - 12));
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 0.45, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 0.78, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Barrière runique lumineuse sur le périmètre de l'arène 1v1
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = arena.bossDefeated ? '#38bdf8' : structure.beamColor;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.strokeStyle = '#090b10';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, radius + 4, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private collectBossArenaProps(arena: BossArenaInstance, out: Renderable[]): void {
+    const { x, y, radius, structure, pillars } = arena;
+
+    // Colonnes monumentales autour du bord extérieur (style sanctuaire de l'Arbiter of Divinity !)
+    const rimCount = structure.kind === 'monolith' ? 12 : 8;
+    const rimProp =
+      structure.kind === 'dungeon'
+        ? this.sprites.props.obelisk
+        : this.sprites.props.tower;
+    const rimScale = structure.kind === 'monolith' ? 3.4 : 2.7;
+
+    for (let i = 0; i < rimCount; i++) {
+      const a = (i / rimCount) * Math.PI * 2 + Math.PI / rimCount;
+      const cx = x + Math.cos(a) * (radius + 26);
+      const cy = y + Math.sin(a) * (radius + 26);
+      out.push({
+        sortY: cy,
+        draw: (c) => {
+          drawSprite(c, rimProp, cx, cy, rimScale, false, 0.5, 0.92);
+        },
+      });
+    }
+
+    // Piliers tactiques intérieurs (Citadelle de Fer)
+    for (let i = 0; i < pillars.length; i++) {
+      const pil = pillars[i];
+      if (!pil) continue;
+      out.push({
+        sortY: pil.y,
+        draw: (c) => {
+          c.fillStyle = 'rgba(0, 0, 0, 0.38)';
+          c.beginPath();
+          c.ellipse(Math.round(pil.x), Math.round(pil.y + 4), pil.radius * 1.25, pil.radius * 0.55, 0, 0, Math.PI * 2);
+          c.fill();
+          drawSprite(c, this.sprites.props.wallIron, pil.x, pil.y, 3.2, false, 0.5, 0.9);
+        },
+      });
+    }
+
+    // Portail de Retour vers l'Atlas au centre une fois le Boss vaincu !
+    if (arena.bossDefeated) {
+      out.push({
+        sortY: y - 10,
+        draw: (c) => {
+          c.save();
+          c.globalCompositeOperation = 'lighter';
+          c.fillStyle = 'rgba(56, 189, 248, 0.28)';
+          c.beginPath();
+          c.ellipse(x, y + 2, 48, 22, 0, 0, Math.PI * 2);
+          c.fill();
+          c.restore();
+
+          drawSprite(c, this.sprites.props.shopPortal, x, y + 6, 3.6, false, 0.5, 0.72);
+
+          c.save();
+          c.font = 'bold 13px system-ui, sans-serif';
+          c.textAlign = 'center';
+          c.textBaseline = 'bottom';
+          c.lineWidth = 3.5;
+          c.strokeStyle = '#090b10';
+          const txt = "Portail de Retour vers l'Atlas (E)";
+          c.strokeText(txt, x, y - 42);
+          c.fillStyle = '#7dd3fc';
+          c.fillText(txt, x, y - 42);
+          c.restore();
+        },
+      });
+    }
+  }
+
   private renderGroundHazards(ctx: CanvasRenderingContext2D): void {
     for (let i = 0; i < this.groundHazards.length; i++) {
       const h = this.groundHazards[i];
@@ -1385,7 +1779,6 @@ export class Game {
       ctx.save();
       if (h.kind === 'slam' || h.kind === 'lightning') {
         const progress = h.windup > 0 ? 1 - h.windup / h.maxWindup : 1;
-        // Cercle runique télégraphié au sol qui se remplit
         ctx.fillStyle = h.ignoresDodge ? 'rgba(220, 38, 38, 0.18)' : 'rgba(56, 189, 248, 0.16)';
         ctx.beginPath();
         ctx.arc(h.x, h.y, h.radius, 0, Math.PI * 2);
@@ -1402,13 +1795,59 @@ export class Game {
         ctx.arc(h.x, h.y, h.radius, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Symbole d'alerte pour les Slams non esquivables par i-frames
         if (h.ignoresDodge && h.windup > 0) {
           ctx.font = '900 11px system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillStyle = '#fef08a';
           ctx.fillText('SLAM !', h.x, h.y);
+        }
+      } else if (h.kind === 'pool') {
+        const alpha = h.windup > 0 ? 0.45 : Math.min(1, h.activeTimer * 0.8);
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.fillStyle = h.windup > 0 ? 'rgba(225, 29, 72, 0.16)' : 'rgba(190, 18, 60, 0.36)';
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, h.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = h.windup > 0 ? 1.6 : 2.6;
+        ctx.setLineDash(h.windup > 0 ? [6, 5] : []);
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, h.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (h.kind === 'lane' && h.x2 !== undefined && h.y2 !== undefined) {
+        const bw = h.beamWidth ?? 48;
+        if (h.windup > 0) {
+          const progress = 1 - h.windup / h.maxWindup;
+          ctx.strokeStyle = 'rgba(249, 115, 22, 0.24)';
+          ctx.lineWidth = bw;
+          ctx.beginPath();
+          ctx.moveTo(h.x, h.y);
+          ctx.lineTo(h.x2, h.y2);
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.6)';
+          ctx.lineWidth = bw * progress;
+          ctx.beginPath();
+          ctx.moveTo(h.x, h.y);
+          ctx.lineTo(h.x2, h.y2);
+          ctx.stroke();
+        } else {
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = '#f97316';
+          ctx.lineWidth = bw;
+          ctx.beginPath();
+          ctx.moveTo(h.x, h.y);
+          ctx.lineTo(h.x2, h.y2);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#fffbeb';
+          ctx.lineWidth = bw * 0.35;
+          ctx.beginPath();
+          ctx.moveTo(h.x, h.y);
+          ctx.lineTo(h.x2, h.y2);
+          ctx.stroke();
         }
       } else if (h.kind === 'beam' && h.angle !== undefined && h.length !== undefined) {
         const endX = h.x + Math.cos(h.angle) * h.length;
@@ -1466,13 +1905,27 @@ export class Game {
     const { width, height } = this.canvas;
     this.ctx.imageSmoothingEnabled = false;
 
-    this.ctx.fillStyle = '#090d14';
+    const bgColor = this.activeArena
+      ? this.activeArena.structure.kind === 'monolith'
+        ? '#120a07'
+        : this.activeArena.structure.kind === 'dungeon'
+          ? '#10060b'
+          : this.activeArena.structure.kind === 'fortress'
+            ? '#100b07'
+            : '#070c14'
+      : '#090d14';
+    this.ctx.fillStyle = bgColor;
     this.ctx.fillRect(0, 0, width, height);
 
     this.ctx.save();
     this.camera.applyTransform(this.ctx);
 
-    this.world.renderTerrain(this.ctx, this.camera);
+    if (this.activeArena) {
+      this.renderBossArenaFloor(this.ctx, this.activeArena);
+    } else {
+      this.world.renderTerrain(this.ctx, this.camera);
+    }
+
     this.renderGroundHazards(this.ctx);
     this.effects.renderGroundEffects(this.ctx);
 
@@ -1483,14 +1936,18 @@ export class Game {
       p.render(this.ctx, this.sprites);
     }
 
-    // Y-sorting 3/4 : décors, autels, ennemis, Exilé
+    // Y-sorting 3/4
     this.renderables.length = 0;
-    this.world.collectVisibleProps(this.camera, this.renderables);
+    if (this.activeArena) {
+      this.collectBossArenaProps(this.activeArena, this.renderables);
+    } else {
+      this.world.collectVisibleProps(this.camera, this.renderables);
+    }
 
     for (let i = 0; i < this.enemies.length; i++) {
       const enemy = this.enemies[i];
       if (!enemy || !enemy.alive) continue;
-      if (!this.camera.isVisible(enemy.x, enemy.y, 120)) continue;
+      if (!this.camera.isVisible(enemy.x, enemy.y, 160)) continue;
       this.renderables.push({
         sortY: enemy.y,
         draw: (c) => enemy.render(c, this.sprites),
@@ -1507,8 +1964,9 @@ export class Game {
       this.renderables[i]?.draw(this.ctx);
     }
 
-    // Faisceaux verticaux colorés des Citadelles & Burning Monolith
-    this.world.renderVerticalBeams(this.ctx, this.camera);
+    if (!this.activeArena) {
+      this.world.renderVerticalBeams(this.ctx, this.camera);
+    }
 
     for (let i = 0; i < this.projectiles.length; i++) {
       const proj = this.projectiles[i];
@@ -1527,17 +1985,22 @@ export class Game {
     this.effects.renderTopEffects(this.ctx, this.settings.showDamageNumbers);
     this.ctx.restore();
 
-    // Calcul des Crisis Fragments manquants pour orienter intelligemment la boussole
     const missingFragments = new Set<CrisisFragmentKind>();
     const allFrags: readonly CrisisFragmentKind[] = ['iron', 'copper', 'corrupted'];
     for (const f of allFrags) {
       if (!this.player.crisisFragments.has(f)) missingFragments.add(f);
     }
-    const nearestStructure = this.world.findNearestUndiscoveredStructure(
-      this.player.x,
-      this.player.y,
-      missingFragments.size > 0 ? missingFragments : undefined
-    );
+    const nearestStructure = this.activeArena
+      ? null
+      : this.world.findNearestUndiscoveredStructure(
+          this.player.x,
+          this.player.y,
+          missingFragments.size > 0 ? missingFragments : undefined
+        );
+
+    const biomeLabel = this.activeArena
+      ? `Arène 1v1 — ${this.activeArena.structure.name}`
+      : this.world.getBiomeLabelAt(this.player.x, this.player.y);
 
     this.ui.renderHud(this.ctx, {
       player: this.player,
@@ -1545,15 +2008,16 @@ export class Game {
       bossesDefeated: this.bossesDefeated,
       elapsedSeconds: this.spawner.getElapsedSeconds(),
       wave: this.spawner.getWaveNumber(),
-      biomeLabel: this.world.getBiomeLabelAt(this.player.x, this.player.y),
+      biomeLabel,
       skillSlots: this.skills.getHudSlots(),
       world: this.world,
       enemies: this.enemies,
       activeBoss: this.activeBoss,
-      activeEncounter: this.activeEncounter,
+      activeEncounter: this.activeArena ? null : this.activeEncounter,
       nearestStructure,
       pickups: this.pickups,
       settings: this.settings,
+      inBossArena: Boolean(this.activeArena),
     });
   }
 

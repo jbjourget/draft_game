@@ -10,6 +10,7 @@ import { drawSprite } from '../graphics/PixelArt';
 import type { SpriteBank } from '../graphics/Sprites';
 import type { AtlasMap } from '../world/AtlasMap';
 import { CLASS_DEFINITIONS } from './Classes';
+import type { ArenaCollisionContext } from './Enemy';
 
 export interface RelicCounts {
   move_speed: number;
@@ -257,7 +258,8 @@ export class Player {
     dt: number,
     moveVec: Vec2,
     world: AtlasMap,
-    confinementCircle?: { x: number; y: number; radius: number } | null
+    confinementCircle?: { x: number; y: number; radius: number } | null,
+    arena?: ArenaCollisionContext | null
   ): void {
     if (this.invulnerabilityTimer > 0) this.invulnerabilityTimer -= dt;
     if (this.hitFlashTimer > 0) this.hitFlashTimer -= dt;
@@ -277,7 +279,6 @@ export class Player {
       this.dodgeTimer -= dt;
       dx = this.dodgeDirX;
       dy = this.dodgeDirY;
-      // Courbe de vitesse PoE 2 : burst rapide puis léger ralentissement en fin de roulade
       const progress = 1 - Math.max(0, this.dodgeTimer) / this.dodgeDuration;
       const rollFactor = progress < 0.65 ? 2.45 : 1.5;
       speed = this.getMoveSpeed() * rollFactor;
@@ -305,25 +306,50 @@ export class Player {
       this.cycloneSpinAngle += dt * 16;
     }
 
-    const resolved = world.resolveObstacles(
-      {
-        x: this.x + dx * speed * dt,
-        y: this.y + dy * speed * dt,
-      },
-      this.radius
-    );
-    this.x = resolved.x;
-    this.y = resolved.y;
+    const nextX = this.x + dx * speed * dt;
+    const nextY = this.y + dy * speed * dt;
 
-    // Confinement d'un événement Ritual actif
-    if (confinementCircle) {
-      const rx = this.x - confinementCircle.x;
-      const ry = this.y - confinementCircle.y;
-      const dist = Math.hypot(rx, ry);
-      const maxR = confinementCircle.radius - this.radius - 6;
-      if (dist > maxR && dist > 0.001) {
-        this.x = confinementCircle.x + (rx / dist) * maxR;
-        this.y = confinementCircle.y + (ry / dist) * maxR;
+    if (arena) {
+      let rx = nextX;
+      let ry = nextY;
+      for (let i = 0; i < arena.pillars.length; i++) {
+        const pil = arena.pillars[i];
+        if (!pil) continue;
+        const pdx = rx - pil.x;
+        const pdy = ry - pil.y;
+        const minDist = this.radius + pil.radius;
+        const dSq = pdx * pdx + pdy * pdy;
+        if (dSq < minDist * minDist) {
+          const d = Math.sqrt(dSq) || 0.001;
+          rx = pil.x + (pdx / d) * minDist;
+          ry = pil.y + (pdy / d) * minDist;
+        }
+      }
+      const adx = rx - arena.x;
+      const ady = ry - arena.y;
+      const aDist = Math.hypot(adx, ady);
+      const maxR = arena.radius - this.radius - 6;
+      if (aDist > maxR && aDist > 0.001) {
+        rx = arena.x + (adx / aDist) * maxR;
+        ry = arena.y + (ady / aDist) * maxR;
+      }
+      this.x = rx;
+      this.y = ry;
+    } else {
+      const resolved = world.resolveObstacles({ x: nextX, y: nextY }, this.radius);
+      this.x = resolved.x;
+      this.y = resolved.y;
+
+      // Confinement d'un événement Ritual actif
+      if (confinementCircle) {
+        const rx = this.x - confinementCircle.x;
+        const ry = this.y - confinementCircle.y;
+        const dist = Math.hypot(rx, ry);
+        const maxR = confinementCircle.radius - this.radius - 6;
+        if (dist > maxR && dist > 0.001) {
+          this.x = confinementCircle.x + (rx / dist) * maxR;
+          this.y = confinementCircle.y + (ry / dist) * maxR;
+        }
       }
     }
   }

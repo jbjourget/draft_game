@@ -14,6 +14,13 @@ export interface ContagionState {
   tickAccum: number;
 }
 
+export interface ArenaCollisionContext {
+  x: number;
+  y: number;
+  radius: number;
+  pillars: Array<{ x: number; y: number; radius: number }>;
+}
+
 export interface EnemyUpdateHooks {
   onContagionTick: (enemy: Enemy, damage: number) => void;
   onIgniteTick: (enemy: Enemy, damage: number) => void;
@@ -28,6 +35,9 @@ export interface EnemyUpdateHooks {
   ) => void;
   onSpawnGroundHazard: (hazard: GroundHazard) => void;
   onBossTelegraphSound: () => void;
+  onSummonAdds?: (x: number, y: number, archetype: 'cultist' | 'bat', count: number) => void;
+  onBossStunned?: (boss: Enemy) => void;
+  onBossPhaseTwo?: (boss: Enemy) => void;
 }
 
 interface ArchetypeConfig {
@@ -93,12 +103,12 @@ const ARCHETYPES: Record<EnemyArchetype, ArchetypeConfig> = {
     isBoss: false,
   },
   boss: {
-    baseHp: 1150,
-    speed: 114,
-    damage: 32,
+    baseHp: 1200,
+    speed: 92,
+    damage: 30,
     radius: 26,
     scale: 3.0,
-    xpValue: 135,
+    xpValue: 140,
     isElite: true,
     isBoss: true,
   },
@@ -124,6 +134,13 @@ export class Enemy {
   public readonly isRitualEnemy: boolean;
   public alive = true;
 
+  // États de combat d'arène de Boss
+  public spawnIntroTimer = 0;
+  public readonly spawnIntroDuration = 1.8;
+  public stunTimer = 0;
+  public bossPhase: 1 | 2 = 1;
+  public phaseTransitionTimer = 0;
+
   // Altérations d'état (PoE 2 Ailments)
   public contagion: ContagionState | null = null;
   public shockTimer = 0;
@@ -148,10 +165,12 @@ export class Enemy {
   private rangedCooldown = 1.6 + Math.random() * 1.1;
 
   // Patterns uniques & télégraphiés pour les Boss
-  private bossPrimaryCooldown = 2.6;
-  private bossSecondaryCooldown = 4.4;
+  private bossPrimaryCooldown = 1.8;
+  private bossSecondaryCooldown = 3.4;
+  private bossSummonCooldown = 8.5;
+  private bossRecoveryTimer = 0;
   private bossDashWindup = 0;
-  private bossDashMaxWindup = 0.65;
+  private bossDashMaxWindup = 0.72;
   private bossDashTimer = 0;
   private bossDashDirX = 0;
   private bossDashDirY = 0;
@@ -167,6 +186,7 @@ export class Enemy {
       bossVariant?: BossVariant;
       isBreachEnemy?: boolean;
       isRitualEnemy?: boolean;
+      useSpawnIntro?: boolean;
     }
   ) {
     const cfg = ARCHETYPES[archetype];
@@ -176,8 +196,9 @@ export class Enemy {
     this.homeX = x;
     this.homeY = y;
     this.archetype = archetype;
-    this.collisionRadius = isFinalBoss ? 36 : cfg.radius;
-    this.scale = isFinalBoss ? 3.5 : cfg.scale;
+    this.collisionRadius = isFinalBoss ? 38 : cfg.radius;
+    // Arbiter of Divinity est 38x28 -> scale 3.2 donne ~122px d'envergure majestueuse !
+    this.scale = isFinalBoss ? 3.2 : cfg.scale;
     this.isElite = cfg.isElite;
     this.isBoss = cfg.isBoss;
     this.bossName = meta?.name ?? null;
@@ -185,37 +206,64 @@ export class Enemy {
     this.structureId = meta?.structureId ?? null;
     this.isBreachEnemy = meta?.isBreachEnemy ?? false;
     this.isRitualEnemy = meta?.isRitualEnemy ?? false;
+    this.spawnIntroTimer = cfg.isBoss && meta?.useSpawnIntro !== false ? this.spawnIntroDuration : 0;
 
-    const bossHpBoost = isFinalBoss ? 2.3 : 1.0;
+    const bossHpBoost = isFinalBoss ? 2.4 : 1.0;
     this.maxHp = Math.round(cfg.baseHp * difficultyMultiplier * bossHpBoost);
     this.hp = this.maxHp;
     this.speed =
       cfg.speed *
-      (isFinalBoss ? 1.1 : 1) *
+      (isFinalBoss ? 1.06 : 1) *
       (this.isBreachEnemy ? 1.2 : 1) *
       (1 + Math.min(0.75, (difficultyMultiplier - 1) * 0.16));
     this.contactDamage = Math.round(
-      cfg.damage * (isFinalBoss ? 1.25 : 1) * (1 + (difficultyMultiplier - 1) * 0.3)
+      cfg.damage * (isFinalBoss ? 1.2 : 1) * (1 + (difficultyMultiplier - 1) * 0.3)
     );
     this.xpValue = Math.round(cfg.xpValue * (1 + Math.max(0, difficultyMultiplier - 1) * 0.28));
+  }
+
+  public isHarmlessToTouch(): boolean {
+    return this.spawnIntroTimer > 0 || this.phaseTransitionTimer > 0;
   }
 
   public getIncomingDamageMultiplier(): number {
     let mult = 1;
     if (this.shockTimer > 0) mult += this.shockBonus;
     if (this.cursedTimer > 0) mult += 0.15;
+    if (this.stunTimer > 0) mult += 0.25;
     return mult;
   }
 
   public applyDamage(amount: number, knockX = 0, knockY = 0): { died: boolean; finalDamage: number } {
     if (!this.alive) return { died: false, finalDamage: 0 };
+    // Invulnérable pendant l'invocation initiale ou la transition de Phase II
+    if (this.spawnIntroTimer > 0 || this.phaseTransitionTimer > 0) {
+      return { died: false, finalDamage: 0 };
+    }
+
     const finalDamage = amount * this.getIncomingDamageMultiplier();
     this.hp -= finalDamage;
     this.hitFlashTimer = 0.11;
 
-    const resist = this.isBoss ? 0.08 : this.isElite ? 0.2 : this.archetype === 'golem' ? 0.45 : 1.0;
+    const resist = this.isBoss ? 0.08 : this.isElite ? 0.22 : this.archetype === 'golem' ? 0.48 : 1.0;
     this.knockbackX += knockX * resist;
     this.knockbackY += knockY * resist;
+
+    // Clamping de la transition Phase II à 50% PV pour l'Arbiter of Divinity
+    if (
+      this.bossVariant === 'arbiter_of_ash' &&
+      this.bossPhase === 1 &&
+      this.hp > 0 &&
+      this.hp <= this.maxHp * 0.5
+    ) {
+      this.hp = Math.round(this.maxHp * 0.5);
+      this.bossPhase = 2;
+      this.phaseTransitionTimer = 1.4;
+      this.bossDashWindup = 0;
+      this.bossDashTimer = 0;
+      this.bossRecoveryTimer = 0;
+      return { died: false, finalDamage };
+    }
 
     if (this.hp <= 0) {
       this.hp = 0;
@@ -271,7 +319,8 @@ export class Enemy {
     world: AtlasMap,
     spatialHash: SpatialHash<Enemy>,
     neighborScratch: Enemy[],
-    hooks: EnemyUpdateHooks
+    hooks: EnemyUpdateHooks,
+    arena?: ArenaCollisionContext | null
   ): void {
     if (!this.alive) return;
 
@@ -281,6 +330,23 @@ export class Enemy {
     if (this.shockTimer > 0) this.shockTimer -= dt;
     if (this.pinTimer > 0) this.pinTimer -= dt;
     if (this.cursedTimer > 0) this.cursedTimer -= dt;
+
+    // 1. Phase d'éveil de Boss (1.8 s inoffensif et immobile : zéro mort injuste au spawn)
+    if (this.spawnIntroTimer > 0) {
+      this.spawnIntroTimer = Math.max(0, this.spawnIntroTimer - dt);
+      return;
+    }
+
+    // 2. Phase de transition II de l'Arbiter of Divinity
+    if (this.phaseTransitionTimer > 0) {
+      const wasAboveHalf = this.phaseTransitionTimer > 1.3;
+      this.phaseTransitionTimer = Math.max(0, this.phaseTransitionTimer - dt);
+      if (wasAboveHalf && this.phaseTransitionTimer <= 1.3) {
+        hooks.onBossPhaseTwo?.(this);
+        hooks.onSummonAdds?.(this.x, this.y, 'cultist', 2);
+      }
+      return;
+    }
 
     // DoT Contagion
     if (this.contagion) {
@@ -298,7 +364,7 @@ export class Enemy {
       if (!this.alive) return;
     }
 
-    // DoT Ignite (Fireball / Herald of Ash)
+    // DoT Ignite
     if (this.igniteTimer > 0) {
       this.igniteTimer -= dt;
       this.igniteTickAccum += dt;
@@ -313,6 +379,12 @@ export class Enemy {
       if (!this.alive) return;
     }
 
+    // 3. Boss étourdi (ex. Gardien de Fer ayant percuté un pilier/mur pendant sa charge)
+    if (this.stunTimer > 0) {
+      this.stunTimer = Math.max(0, this.stunTimer - dt);
+      return;
+    }
+
     const dx = target.x - this.x;
     const dy = target.y - this.y;
     const dist = Math.hypot(dx, dy) || 1;
@@ -322,7 +394,7 @@ export class Enemy {
     if (dx < -4) this.facingLeft = true;
     else if (dx > 4) this.facingLeft = false;
 
-    // Comportement à distance pour Cultist (projette des orbes esquivables en roulade)
+    // Cultiste à distance
     let holdPosition = false;
     if (this.archetype === 'cultist' && dist < 340) {
       if (dist < 220) holdPosition = true;
@@ -342,7 +414,6 @@ export class Enemy {
       }
     }
 
-    // Patterns uniques télégraphiés par variante de Boss
     let speedMultiplier = 1;
     if (this.pinTimer > 0) {
       speedMultiplier = this.isBoss ? 0.35 : 0;
@@ -351,21 +422,29 @@ export class Enemy {
       if (this.cursedTimer > 0) speedMultiplier *= 0.65;
     }
 
+    let isCurrentlyDashing = false;
     if (this.isBoss) {
-      if (this.bossDashWindup > 0) {
-        // Phase de télégraphie au sol avant la charge : le Boss reste immobile
+      if (this.bossRecoveryTimer > 0) {
+        // Fenêtre de récupération PoE 2 après une attaque télégraphiée (fenêtre de DPS)
+        this.bossRecoveryTimer = Math.max(0, this.bossRecoveryTimer - dt);
+        speedMultiplier = 0.2;
+      } else if (this.bossDashWindup > 0) {
         this.bossDashWindup -= dt;
         speedMultiplier = 0;
         if (this.bossDashWindup <= 0) {
-          this.bossDashTimer = 0.44;
+          this.bossDashTimer = 0.52;
         }
       } else if (this.bossDashTimer > 0) {
+        isCurrentlyDashing = true;
         this.bossDashTimer -= dt;
         vx = this.bossDashDirX;
         vy = this.bossDashDirY;
-        speedMultiplier = 2.55;
+        speedMultiplier = 3.1;
+        if (this.bossDashTimer <= 0) {
+          this.bossRecoveryTimer = 0.95;
+        }
       } else {
-        this.updateBossPatterns(dt, target, dist, vx, vy, hooks);
+        this.updateBossPatterns(dt, target, dist, vx, vy, hooks, arena);
       }
     }
 
@@ -399,12 +478,57 @@ export class Enemy {
     const nextX = this.x + (vx * effectiveSpeed + sepX * 95 + this.knockbackX) * dt;
     const nextY = this.y + (vy * effectiveSpeed + sepY * 95 + this.knockbackY) * dt;
 
-    this.knockbackX *= Math.pow(0.015, dt);
-    this.knockbackY *= Math.pow(0.015, dt);
+    // Friction de knockback adoucie pour rendre le léger recul de Cyclone net et réactif
+    this.knockbackX *= Math.pow(0.04, dt);
+    this.knockbackY *= Math.pow(0.04, dt);
 
-    const resolved = world.resolveObstacles({ x: nextX, y: nextY }, this.collisionRadius);
-    this.x = resolved.x;
-    this.y = resolved.y;
+    if (arena) {
+      let rx = nextX;
+      let ry = nextY;
+      let hitHardObstacle = false;
+
+      // Collisions avec les piliers d'arène (Citadelle de Fer)
+      for (let p = 0; p < arena.pillars.length; p++) {
+        const pil = arena.pillars[p];
+        if (!pil) continue;
+        const pdx = rx - pil.x;
+        const pdy = ry - pil.y;
+        const minDist = this.collisionRadius + pil.radius;
+        const dSq = pdx * pdx + pdy * pdy;
+        if (dSq < minDist * minDist) {
+          const d = Math.sqrt(dSq) || 0.001;
+          rx = pil.x + (pdx / d) * minDist;
+          ry = pil.y + (pdy / d) * minDist;
+          hitHardObstacle = true;
+        }
+      }
+
+      // Confinement dans l'arène circulaire
+      const adx = rx - arena.x;
+      const ady = ry - arena.y;
+      const aDist = Math.hypot(adx, ady);
+      const maxR = arena.radius - this.collisionRadius - 6;
+      if (aDist > maxR && aDist > 0.001) {
+        rx = arena.x + (adx / aDist) * maxR;
+        ry = arena.y + (ady / aDist) * maxR;
+        hitHardObstacle = true;
+      }
+
+      // Mécanique signature de la Citadelle de Fer : percuter un mur/pilier en chargeant étourdit le Boss !
+      if (isCurrentlyDashing && hitHardObstacle && this.bossVariant === 'iron_warden') {
+        this.bossDashTimer = 0;
+        this.bossRecoveryTimer = 0;
+        this.stunTimer = 1.65;
+        hooks.onBossStunned?.(this);
+      }
+
+      this.x = rx;
+      this.y = ry;
+    } else {
+      const resolved = world.resolveObstacles({ x: nextX, y: nextY }, this.collisionRadius);
+      this.x = resolved.x;
+      this.y = resolved.y;
+    }
   }
 
   private updateBossPatterns(
@@ -413,25 +537,28 @@ export class Enemy {
     dist: number,
     vx: number,
     vy: number,
-    hooks: EnemyUpdateHooks
+    hooks: EnemyUpdateHooks,
+    arena?: ArenaCollisionContext | null
   ): void {
     this.bossPrimaryCooldown -= dt;
     this.bossSecondaryCooldown -= dt;
+    this.bossSummonCooldown -= dt;
 
     const variant = this.bossVariant ?? 'iron_warden';
 
     if (variant === 'iron_warden') {
-      // Citadelle de Fer : Charge télégraphiée + Nova de givre
-      if (this.bossPrimaryCooldown <= 0 && dist < 380) {
-        this.bossPrimaryCooldown = 4.5;
-        this.bossDashMaxWindup = 0.65;
+      // Citadelle de Fer : Charge télégraphiée (étourdit si crash mur/pilier !) + Nova de givre
+      if (this.bossPrimaryCooldown <= 0 && dist < 440) {
+        this.bossPrimaryCooldown = 4.3;
+        this.bossDashMaxWindup = 0.72;
         this.bossDashWindup = this.bossDashMaxWindup;
         this.bossDashDirX = vx;
         this.bossDashDirY = vy;
         hooks.onBossTelegraphSound();
-      } else if (this.bossSecondaryCooldown <= 0 && dist < 440) {
-        this.bossSecondaryCooldown = 5.2;
-        const count = 8;
+      } else if (this.bossSecondaryCooldown <= 0 && dist < 480) {
+        this.bossSecondaryCooldown = 5.0;
+        this.bossRecoveryTimer = 0.85;
+        const count = 10;
         const baseAngle = Math.atan2(vy, vx);
         for (let i = 0; i < count; i++) {
           const a = baseAngle + (i / count) * Math.PI * 2;
@@ -447,15 +574,16 @@ export class Enemy {
         }
       }
     } else if (variant === 'monolith_herald') {
-      // Forteresse Précurseur : Slam massif (non esquivable par i-frames!) + Tempête de foudre
-      if (this.bossPrimaryCooldown <= 0 && dist < 340) {
-        this.bossPrimaryCooldown = 4.8;
+      // Forteresse Précurseur : Slam massif (non esquivable i-frames) + Anneau de foudre + Adds chauves-souris
+      if (this.bossPrimaryCooldown <= 0 && dist < 420) {
+        this.bossPrimaryCooldown = 4.6;
+        this.bossRecoveryTimer = 1.05;
         hooks.onBossTelegraphSound();
         hooks.onSpawnGroundHazard({
           kind: 'slam',
           x: target.x,
           y: target.y,
-          radius: 108,
+          radius: 112,
           damage: Math.round(this.contactDamage * 1.45),
           ignoresDodge: true,
           color: '#fb923c',
@@ -466,32 +594,40 @@ export class Enemy {
           triggered: false,
           alive: true,
         });
-      } else if (this.bossSecondaryCooldown <= 0 && dist < 460) {
+      } else if (this.bossSecondaryCooldown <= 0) {
         this.bossSecondaryCooldown = 4.2;
-        for (let i = 0; i < 3; i++) {
-          const ox = i === 0 ? 0 : (Math.random() * 2 - 1) * 140;
-          const oy = i === 0 ? 0 : (Math.random() * 2 - 1) * 140;
+        // Tempête de foudre sur la périphérie et autour du joueur
+        const ringCenterX = arena ? arena.x : this.x;
+        const ringCenterY = arena ? arena.y : this.y;
+        const ringR = arena ? arena.radius * 0.65 : 190;
+        const baseA = Math.random() * Math.PI * 2;
+        for (let i = 0; i < 4; i++) {
+          const a = baseA + (i / 4) * Math.PI * 2;
           hooks.onSpawnGroundHazard({
             kind: 'lightning',
-            x: target.x + ox,
-            y: target.y + oy,
-            radius: 54,
-            damage: Math.round(this.contactDamage * 0.95),
+            x: i === 0 ? target.x : ringCenterX + Math.cos(a) * ringR,
+            y: i === 0 ? target.y : ringCenterY + Math.sin(a) * ringR,
+            radius: 56,
+            damage: Math.round(this.contactDamage * 0.9),
             ignoresDodge: false,
             color: '#38bdf8',
-            windup: 0.85 + i * 0.15,
-            maxWindup: 0.85 + i * 0.15,
-            activeDuration: 0.15,
+            windup: 0.9 + i * 0.12,
+            maxWindup: 0.9 + i * 0.12,
+            activeDuration: 0.16,
             activeTimer: 0,
             triggered: false,
             alive: true,
           });
         }
+      } else if (this.bossSummonCooldown <= 0) {
+        this.bossSummonCooldown = 10.5;
+        hooks.onSummonAdds?.(this.x, this.y, 'bat', 3);
       }
     } else if (variant === 'chaos_lord') {
-      // Donjon Corrompu : Laser rotatif corrompu + Salve de projectiles du Chaos
-      if (this.bossPrimaryCooldown <= 0 && dist < 420) {
-        this.bossPrimaryCooldown = 6.2;
+      // Donjon Corrompu : Laser rotatif + Flaques corrompues + Salve Chaos + Invocation de Cultistes
+      if (this.bossPrimaryCooldown <= 0 && dist < 460) {
+        this.bossPrimaryCooldown = 6.0;
+        this.bossRecoveryTimer = 1.1;
         hooks.onBossTelegraphSound();
         const aimAngle = Math.atan2(vy, vx) - 0.55;
         hooks.onSpawnGroundHazard({
@@ -499,95 +635,158 @@ export class Enemy {
           x: this.x,
           y: this.y,
           radius: 0,
-          damage: Math.round(this.contactDamage * 0.75),
+          damage: Math.round(this.contactDamage * 0.72),
           ignoresDodge: false,
           color: '#f43f5e',
-          windup: 0.85,
-          maxWindup: 0.85,
-          activeDuration: 1.85,
+          windup: 0.9,
+          maxWindup: 0.9,
+          activeDuration: 1.9,
           activeTimer: 0,
           triggered: false,
           alive: true,
           owner: this,
           angle: aimAngle,
-          angularSpeed: 0.78,
-          length: 340,
-          beamWidth: 20,
+          angularSpeed: 0.76,
+          length: 360,
+          beamWidth: 22,
           beamTickAccum: 0,
         });
-      } else if (this.bossSecondaryCooldown <= 0 && dist < 440) {
-        this.bossSecondaryCooldown = 3.8;
+      } else if (this.bossSecondaryCooldown <= 0 && dist < 480) {
+        this.bossSecondaryCooldown = 3.9;
+        // Flaque corrompue persistante (6s) + salve éventail
+        hooks.onSpawnGroundHazard({
+          kind: 'pool',
+          x: target.x,
+          y: target.y,
+          radius: 64,
+          damage: Math.round(this.contactDamage * 0.45),
+          ignoresDodge: false,
+          color: '#e11d48',
+          windup: 0.65,
+          maxWindup: 0.65,
+          activeDuration: 6.0,
+          activeTimer: 0,
+          triggered: false,
+          alive: true,
+          beamTickAccum: 0,
+        });
+
         const baseAngle = Math.atan2(vy, vx);
         for (let i = -2; i <= 2; i++) {
           hooks.onSpawnEnemyProjectile(
             this.x,
             this.y - 10,
             baseAngle + i * 0.22,
-            245,
-            Math.round(this.contactDamage * 0.8),
+            240,
+            Math.round(this.contactDamage * 0.78),
             '#f43f5e',
             7
           );
         }
+      } else if (this.bossSummonCooldown <= 0) {
+        this.bossSummonCooldown = 9.5;
+        hooks.onSummonAdds?.(this.x, this.y, 'cultist', 2);
       }
     } else {
-      // Burning Monolith : Arbiter of Ash (Boss final : Slam de flammes, Laser solaire & Anneau de feu)
-      if (this.bossPrimaryCooldown <= 0 && dist < 440) {
-        this.bossPrimaryCooldown = 3.4;
+      // Burning Monolith : ARBITER OF DIVINITY (Combat en 2 phases)
+      const isP2 = this.bossPhase === 2;
+      if (this.bossPrimaryCooldown <= 0 && dist < 500) {
+        this.bossPrimaryCooldown = isP2 ? 3.2 : 4.0;
+        this.bossRecoveryTimer = isP2 ? 0.8 : 1.05;
         hooks.onBossTelegraphSound();
-        hooks.onSpawnGroundHazard({
-          kind: 'slam',
-          x: target.x,
-          y: target.y,
-          radius: 126,
-          damage: Math.round(this.contactDamage * 1.55),
-          ignoresDodge: true,
-          color: '#f97316',
-          windup: 0.95,
-          maxWindup: 0.95,
-          activeDuration: 0.18,
-          activeTimer: 0,
-          triggered: false,
-          alive: true,
-        });
-      } else if (this.bossSecondaryCooldown <= 0 && dist < 480) {
-        this.bossSecondaryCooldown = 4.1;
-        const aimAngle = Math.atan2(vy, vx) - 0.65;
-        hooks.onSpawnGroundHazard({
-          kind: 'beam',
-          x: this.x,
-          y: this.y,
-          radius: 0,
-          damage: Math.round(this.contactDamage * 0.9),
-          ignoresDodge: false,
-          color: '#fbbf24',
-          windup: 0.78,
-          maxWindup: 0.78,
-          activeDuration: 1.95,
-          activeTimer: 0,
-          triggered: false,
-          alive: true,
-          owner: this,
-          angle: aimAngle,
-          angularSpeed: 0.9,
-          length: 400,
-          beamWidth: 26,
-          beamTickAccum: 0,
-        });
 
-        const ringCount = 12;
-        for (let i = 0; i < ringCount; i++) {
-          const a = (i / ringCount) * Math.PI * 2;
-          hooks.onSpawnEnemyProjectile(
-            this.x,
-            this.y - 10,
-            a,
-            265,
-            Math.round(this.contactDamage * 0.9),
-            '#fb923c',
-            8
-          );
+        // Halberd Flame Slam (double slam décalé en Phase 2)
+        const slamCount = isP2 ? 2 : 1;
+        for (let s = 0; s < slamCount; s++) {
+          const ox = s === 0 ? 0 : (Math.random() * 2 - 1) * 110;
+          const oy = s === 0 ? 0 : (Math.random() * 2 - 1) * 110;
+          hooks.onSpawnGroundHazard({
+            kind: 'slam',
+            x: target.x + ox,
+            y: target.y + oy,
+            radius: isP2 ? 124 : 114,
+            damage: Math.round(this.contactDamage * 1.45),
+            ignoresDodge: true,
+            color: '#f97316',
+            windup: 0.98 + s * 0.28,
+            maxWindup: 0.98 + s * 0.28,
+            activeDuration: 0.18,
+            activeTimer: 0,
+            triggered: false,
+            alive: true,
+          });
         }
+      } else if (this.bossSecondaryCooldown <= 0) {
+        this.bossSecondaryCooldown = isP2 ? 3.9 : 4.8;
+        if (isP2 && arena && Math.random() < 0.55) {
+          // Phase 2 : Vagues de feu en couloirs parallèles (esquivables au Dodge Roll ou en trouvant le couloir sûr !)
+          hooks.onBossTelegraphSound();
+          const horizontal = Math.random() < 0.5;
+          const offsets = [-210, -70, 70, 210];
+          const safeIdx = Math.floor(Math.random() * offsets.length);
+          offsets.forEach((off, idx) => {
+            if (idx === safeIdx) return;
+            hooks.onSpawnGroundHazard({
+              kind: 'lane',
+              x: horizontal ? arena.x - arena.radius : arena.x + off,
+              y: horizontal ? arena.y + off : arena.y - arena.radius,
+              x2: horizontal ? arena.x + arena.radius : arena.x + off,
+              y2: horizontal ? arena.y + off : arena.y + arena.radius,
+              radius: 0,
+              beamWidth: 52,
+              damage: Math.round(this.contactDamage * 1.15),
+              ignoresDodge: false,
+              color: '#fb923c',
+              windup: 1.05,
+              maxWindup: 1.05,
+              activeDuration: 0.3,
+              activeTimer: 0,
+              triggered: false,
+              alive: true,
+            });
+          });
+        } else {
+          // Laser Solaire rotatif + Anneau de braises
+          const aimAngle = Math.atan2(vy, vx) - 0.65;
+          hooks.onSpawnGroundHazard({
+            kind: 'beam',
+            x: this.x,
+            y: this.y,
+            radius: 0,
+            damage: Math.round(this.contactDamage * 0.85),
+            ignoresDodge: false,
+            color: '#fbbf24',
+            windup: 0.85,
+            maxWindup: 0.85,
+            activeDuration: isP2 ? 2.1 : 1.85,
+            activeTimer: 0,
+            triggered: false,
+            alive: true,
+            owner: this,
+            angle: aimAngle,
+            angularSpeed: isP2 ? 0.92 : 0.78,
+            length: 440,
+            beamWidth: 26,
+            beamTickAccum: 0,
+          });
+
+          const ringCount = isP2 ? 12 : 10;
+          for (let i = 0; i < ringCount; i++) {
+            const a = (i / ringCount) * Math.PI * 2;
+            hooks.onSpawnEnemyProjectile(
+              this.x,
+              this.y - 10,
+              a,
+              isP2 ? 265 : 240,
+              Math.round(this.contactDamage * 0.82),
+              '#fb923c',
+              8
+            );
+          }
+        }
+      } else if (isP2 && this.bossSummonCooldown <= 0) {
+        this.bossSummonCooldown = 11.5;
+        hooks.onSummonAdds?.(this.x, this.y, 'cultist', 2);
       }
     }
   }
@@ -595,10 +794,42 @@ export class Enemy {
   public render(ctx: CanvasRenderingContext2D, sprites: SpriteBank): void {
     ctx.save();
 
+    // Visuel de phase d'invocation (1.8 s) ou transition Phase II
+    if (this.spawnIntroTimer > 0 || this.phaseTransitionTimer > 0) {
+      const ratio =
+        this.spawnIntroTimer > 0
+          ? 1 - this.spawnIntroTimer / this.spawnIntroDuration
+          : 1 - this.phaseTransitionTimer / 1.4;
+      const col =
+        this.bossVariant === 'iron_warden'
+          ? '#38bdf8'
+          : this.bossVariant === 'monolith_herald'
+            ? '#fb923c'
+            : this.bossVariant === 'chaos_lord'
+              ? '#f43f5e'
+              : '#fde047';
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const grad = ctx.createLinearGradient(this.x, this.y + 10, this.x, this.y - 260);
+      grad.addColorStop(0, col);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.globalAlpha = 0.55 * (1 - ratio * 0.3);
+      ctx.fillStyle = grad;
+      const bw = 32 + ratio * 38;
+      ctx.fillRect(Math.round(this.x - bw / 2), Math.round(this.y - 260), Math.round(bw), 270);
+
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, 18 + ratio * 70, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Télégraphie au sol pour la charge de Boss (ligne rouge qui se remplit)
     if (this.isBoss && this.bossDashWindup > 0) {
       const progress = 1 - this.bossDashWindup / this.bossDashMaxWindup;
-      const laneLength = 250;
+      const laneLength = 290;
       const endX = this.x + this.bossDashDirX * laneLength;
       const endY = this.y + this.bossDashDirY * laneLength;
 
@@ -629,42 +860,36 @@ export class Enemy {
 
     // Aura de Boss / Élite / Breach
     if (this.isBoss && this.bossVariant === 'arbiter_of_ash') {
-      // Aura ardente monumentale unique du Boss final (Arbiter of Ash)
       const pulse = 1 + Math.sin(this.animTimer * 1.8) * 0.08;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const glow = ctx.createRadialGradient(this.x, this.y - 16, 10, this.x, this.y - 16, 76 * pulse);
-      glow.addColorStop(0, 'rgba(253, 224, 71, 0.42)');
-      glow.addColorStop(0.55, 'rgba(249, 115, 22, 0.24)');
+      const glowR = (this.bossPhase === 2 ? 96 : 82) * pulse;
+      const glow = ctx.createRadialGradient(this.x, this.y - 22, 12, this.x, this.y - 22, glowR);
+      glow.addColorStop(0, 'rgba(253, 224, 71, 0.45)');
+      glow.addColorStop(0.55, 'rgba(249, 115, 22, 0.25)');
       glow.addColorStop(1, 'rgba(220, 38, 38, 0)');
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(Math.round(this.x), Math.round(this.y - 16), 76 * pulse, 0, Math.PI * 2);
+      ctx.arc(Math.round(this.x), Math.round(this.y - 22), glowR, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      ctx.fillStyle = 'rgba(249, 115, 22, 0.28)';
+      ctx.fillStyle = this.bossPhase === 2 ? 'rgba(220, 38, 38, 0.28)' : 'rgba(249, 115, 22, 0.24)';
       ctx.strokeStyle = '#fde047';
       ctx.lineWidth = 3.2;
       ctx.beginPath();
-      ctx.ellipse(Math.round(this.x), Math.round(this.y + 6), 54 * pulse, 23 * pulse, 0, 0, Math.PI * 2);
+      ctx.ellipse(Math.round(this.x), Math.round(this.y + 6), 56 * pulse, 24 * pulse, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-
-      ctx.strokeStyle = '#f97316';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([8, 6]);
-      ctx.beginPath();
-      ctx.ellipse(Math.round(this.x), Math.round(this.y + 6), 64, 28, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
     } else if (this.isBoss) {
       const auraStroke =
-        this.bossVariant === 'iron_warden'
-          ? '#38bdf8'
-          : this.bossVariant === 'monolith_herald'
-            ? '#fb923c'
-            : '#f43f5e';
+        this.stunTimer > 0
+          ? '#fde047'
+          : this.bossVariant === 'iron_warden'
+            ? '#38bdf8'
+            : this.bossVariant === 'monolith_herald'
+              ? '#fb923c'
+              : '#f43f5e';
       ctx.fillStyle = this.bossDashTimer > 0 ? 'rgba(239, 68, 68, 0.36)' : 'rgba(249, 115, 22, 0.18)';
       ctx.strokeStyle = this.bossDashTimer > 0 ? '#ef4444' : auraStroke;
       ctx.lineWidth = 2.4;
@@ -706,7 +931,6 @@ export class Enemy {
       ctx.stroke();
     }
 
-    // Pin (clous émeraude au sol)
     if (this.pinTimer > 0) {
       ctx.strokeStyle = '#34d399';
       ctx.lineWidth = 2;
@@ -718,7 +942,7 @@ export class Enemy {
       ctx.stroke();
     }
 
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
     ctx.beginPath();
     ctx.ellipse(
       Math.round(this.x),
@@ -731,6 +955,10 @@ export class Enemy {
     );
     ctx.fill();
 
+    if (this.spawnIntroTimer > 0) {
+      ctx.globalAlpha = Math.max(0.25, 1 - this.spawnIntroTimer / this.spawnIntroDuration);
+    }
+
     const bank =
       this.bossVariant === 'arbiter_of_ash' ? sprites.arbiter : sprites.enemies[this.archetype];
     const frameIdx = Math.floor(this.animTimer) % bank.frames.length;
@@ -740,14 +968,27 @@ export class Enemy {
       this.archetype === 'bat'
         ? -8 + Math.sin(this.animTimer * 1.4) * 3
         : this.bossVariant === 'arbiter_of_ash'
-          ? -4 + Math.sin(this.animTimer * 1.2) * 3
+          ? -6 + Math.sin(this.animTimer * 1.2) * 3
           : 0;
 
     if (sprite) {
       drawSprite(ctx, sprite, this.x, this.y + 4 + hoverOffset, this.scale, this.facingLeft, 0.5, 0.9);
     }
 
-    // Pastilles d'altérations au-dessus de l'ennemi (Contagion / Shock / Ignite / Pin)
+    // Badge d'état Boss Étourdi
+    if (this.stunTimer > 0) {
+      ctx.font = '900 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#090b10';
+      const sy = Math.round(this.y - this.collisionRadius * 2.5 - 10);
+      ctx.strokeText('ÉTOURDI ! (+25% DÉG)', Math.round(this.x), sy);
+      ctx.fillStyle = '#fde047';
+      ctx.fillText('ÉTOURDI ! (+25% DÉG)', Math.round(this.x), sy);
+    }
+
+    // Pastilles d'altérations au-dessus de l'ennemi
     const statusY = Math.round(this.y - this.collisionRadius * 2.1 - 8);
     let badgeOffset = 0;
     if (this.contagion) {
@@ -770,7 +1011,6 @@ export class Enemy {
       ctx.fillRect(Math.round(this.x - 9 + badgeOffset), statusY, 5, 5);
     }
 
-    // Barre de PV individuelle
     if (!this.isBoss && (this.isElite || this.hp < this.maxHp)) {
       const barW = this.isElite ? 44 : 28;
       const barH = this.isElite ? 5 : 4;

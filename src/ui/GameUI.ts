@@ -38,6 +38,7 @@ export interface HudSnapshot {
   nearestStructure: AtlasStructure | null;
   pickups: Pickup[];
   settings: GameSettings;
+  inBossArena: boolean;
 }
 
 export interface GameUICallbacks {
@@ -204,13 +205,17 @@ export class GameUI {
     };
   }
 
-  public setShopPromptVisible(visible: boolean, structureName?: string): void {
-    if (visible && structureName) {
-      this.shopPromptBtn.textContent = `Marchand : ${structureName} (E)`;
+  public setActionPrompt(label: string | null): void {
+    if (label) {
+      this.shopPromptBtn.textContent = label;
       this.shopPromptBtn.classList.remove('hidden');
     } else {
       this.shopPromptBtn.classList.add('hidden');
     }
+  }
+
+  public setShopPromptVisible(visible: boolean, structureName?: string): void {
+    this.setActionPrompt(visible && structureName ? `Marchand : ${structureName} (E)` : null);
   }
 
   public update(dt: number): void {
@@ -545,13 +550,13 @@ export class GameUI {
       this.renderEncounterBanner(ctx, w, snap.activeEncounter);
     }
 
-    // 2. Boussole directionnelle colorée vers la prochaine Citadelle / Burning Monolith
-    if (snap.nearestStructure && !snap.activeBoss) {
+    // 2. Boussole directionnelle colorée vers la prochaine Citadelle / Burning Monolith (Atlas uniquement)
+    if (!snap.inBossArena && snap.nearestStructure && !snap.activeBoss) {
       this.renderStructureCompass(ctx, w, h, snap.player, snap.nearestStructure);
     }
 
-    // 3. Minimap streaming mise en cache (haut droite) avec brouillard de guerre
-    if (snap.settings.showMinimap && w >= 520) {
+    // 3. Minimap streaming mise en cache (Atlas uniquement)
+    if (!snap.inBossArena && snap.settings.showMinimap && w >= 520) {
       this.renderStreamingMinimap(ctx, w, snap);
     }
 
@@ -1054,7 +1059,10 @@ export class GameUI {
     ctx.lineWidth = 3.5;
     ctx.strokeStyle = '#090b10';
     const rawName = boss.bossName ?? 'Gardien de la Citadelle';
-    const title = isFinalBoss ? `★ BOSS FINAL — ${rawName} ★` : `GARDIEN DE FRAGMENT — ${rawName}`;
+    const phaseTag = isFinalBoss && boss.bossPhase === 2 ? ' [PHASE II]' : '';
+    const title = isFinalBoss
+      ? `★ BOSS FINAL${phaseTag} — ${rawName} ★`
+      : `GARDIEN DE FRAGMENT — ${rawName}`;
     ctx.strokeText(title.toUpperCase(), canvasWidth / 2, y - 3);
     ctx.fillStyle = isFinalBoss ? '#fde047' : '#e2e8f0';
     ctx.fillText(title.toUpperCase(), canvasWidth / 2, y - 3);
@@ -1081,7 +1089,13 @@ export class GameUI {
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 11px system-ui, sans-serif';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`${Math.ceil(boss.hp)} / ${boss.maxHp}`, x + barW / 2, y + barH / 2 + 0.5);
+    const hpLabel =
+      boss.spawnIntroTimer > 0
+        ? 'INVOCATION EN COURS...'
+        : boss.phaseTransitionTimer > 0
+          ? 'TRANSITION PHASE II !'
+          : `${Math.ceil(boss.hp)} / ${boss.maxHp}`;
+    ctx.fillText(hpLabel, x + barW / 2, y + barH / 2 + 0.5);
     ctx.restore();
   }
 

@@ -36,13 +36,16 @@ export class Spawner {
     return timeScale + distanceBonus;
   }
 
-  public spawnStructureBoss(structure: AtlasStructure, playerPos: Vec2): Enemy {
+  public spawnStructureBoss(structure: AtlasStructure, playerPos: Vec2, spawnPos?: Vec2): Enemy {
     const baseDiff = this.getDifficultyMultiplier(playerPos);
     const tierScale = 1 + (structure.tier - 1) * 0.45;
-    return new Enemy(structure.x, structure.y, 'boss', baseDiff * tierScale, {
+    const sx = spawnPos ? spawnPos.x : structure.x;
+    const sy = spawnPos ? spawnPos.y : structure.y;
+    return new Enemy(sx, sy, 'boss', baseDiff * tierScale, {
       name: structure.bossName,
       structureId: structure.id,
       bossVariant: structure.bossVariant,
+      useSpawnIntro: true,
     });
   }
 

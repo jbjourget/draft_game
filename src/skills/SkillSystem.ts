@@ -441,13 +441,20 @@ export class SkillSystem {
           radius + 16,
           this.scratchEnemies
         );
+        const knockForce = 215 + (cycloneLv - 1) * 24;
         for (let i = 0; i < targets.length; i++) {
           const enemy = targets[i];
           if (!enemy || !enemy.alive) continue;
           const dx = enemy.x - ctx.player.x;
           const dy = enemy.y - ctx.player.y;
           const dist = Math.hypot(dx, dy) || 1;
-          ctx.damageEnemy(enemy, tickDmg, '#cbd5e1', (dx / dist) * 84, (dy / dist) * 84);
+          ctx.damageEnemy(
+            enemy,
+            tickDmg,
+            '#cbd5e1',
+            (dx / dist) * knockForce,
+            (dy / dist) * knockForce
+          );
         }
       }
 

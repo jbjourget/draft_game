@@ -182,7 +182,7 @@ export class EnemyProjectile {
   }
 }
 
-export type GroundHazardKind = 'slam' | 'lightning' | 'beam';
+export type GroundHazardKind = 'slam' | 'lightning' | 'beam' | 'pool' | 'lane';
 
 export interface GroundHazard {
   kind: GroundHazardKind;
@@ -198,11 +198,13 @@ export interface GroundHazard {
   activeTimer: number;
   triggered: boolean;
   alive: boolean;
-  // Pour les lasers rotatifs (beam)
+  // Pour les lasers rotatifs (beam) ou vagues de flammes (lane)
   owner?: Enemy;
   angle?: number;
   angularSpeed?: number;
   length?: number;
   beamWidth?: number;
   beamTickAccum?: number;
+  x2?: number;
+  y2?: number;
 }
