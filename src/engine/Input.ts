@@ -4,6 +4,9 @@ export interface InputCallbacks {
   onTogglePause: () => void;
   onSelectCardSlot: (index: number) => void;
   onInteract: () => void;
+  onDodgeRoll: () => void;
+  onUseFlask: () => void;
+  onRerollShop: () => void;
   onUserInteraction: () => void;
 }
 
@@ -73,20 +76,6 @@ export class Input {
     this.callbacks.onUserInteraction();
     const key = event.key.toLowerCase();
 
-    if (key === 'escape' || key === 'p') {
-      event.preventDefault();
-      this.callbacks.onTogglePause();
-      return;
-    }
-
-    if (key === 'e') {
-      this.callbacks.onInteract();
-    }
-
-    if (key === '1' || key === '2' || key === '3') {
-      this.callbacks.onSelectCardSlot(Number(key) - 1);
-    }
-
     if (
       key === 'arrowup' ||
       key === 'arrowdown' ||
@@ -95,6 +84,38 @@ export class Input {
       key === ' '
     ) {
       event.preventDefault();
+    }
+
+    if (event.repeat) {
+      this.keysDown.add(key);
+      return;
+    }
+
+    if (key === 'escape' || key === 'p') {
+      event.preventDefault();
+      this.callbacks.onTogglePause();
+      return;
+    }
+
+    if (key === ' ') {
+      this.callbacks.onDodgeRoll();
+      return;
+    }
+
+    if (key === 'f') {
+      this.callbacks.onUseFlask();
+    }
+
+    if (key === 'e') {
+      this.callbacks.onInteract();
+    }
+
+    if (key === 'r') {
+      this.callbacks.onRerollShop();
+    }
+
+    if (key === '1' || key === '2' || key === '3' || key === '4' || key === '5') {
+      this.callbacks.onSelectCardSlot(Number(key) - 1);
     }
 
     this.keysDown.add(key);

@@ -1,4 +1,4 @@
-import type { EnemyArchetype, PickupKind, SkillId } from '../engine/types';
+import type { ClassId, EnemyArchetype, PickupKind, SkillId } from '../engine/types';
 import { bakeSprite, bakeTintedSprite, type Palette } from './PixelArt';
 
 export interface AnimatedSprite {
@@ -7,7 +7,8 @@ export interface AnimatedSprite {
 }
 
 export interface SpriteBank {
-  corgi: AnimatedSprite;
+  classes: Record<ClassId, AnimatedSprite>;
+  classIconUrls: Record<ClassId, string>;
   enemies: Record<EnemyArchetype, AnimatedSprite>;
   pickups: Record<PickupKind, HTMLCanvasElement>;
   props: {
@@ -23,64 +24,458 @@ export interface SpriteBank {
     obelisk: HTMLCanvasElement;
     bossAltar: HTMLCanvasElement;
     shopPortal: HTMLCanvasElement;
+    breachHand: HTMLCanvasElement;
+    ritualAltar: HTMLCanvasElement;
   };
   skillIcons: Record<SkillId, HTMLCanvasElement>;
   skillIconUrls: Record<SkillId, string>;
   statIconUrls: Record<'damage' | 'attack_speed' | 'move_speed' | 'max_hp' | 'magnet', string>;
+  supportIconUrl: string;
+  spiritIconUrl: string;
+  lifeFlaskIcon: HTMLCanvasElement;
   chaosOrbUrl: string;
 }
 
-const CORGI_PALETTE: Palette = {
-  K: '#161114',
-  O: '#e57e25',
-  D: '#b85616',
-  L: '#f59f45',
-  W: '#fff6e6',
-  S: '#dfd0b8',
-  P: '#f4a4a8',
-  E: '#191418',
+// --- 5 CLASSES DE PATH OF EXILE 2 (16x18 pixel art 3/4) ---
+
+// 1. Sorceress (Robe azur/or + bâton de feu)
+const SORCERESS_PALETTE: Palette = {
+  K: '#12101a',
+  H: '#fde68a',
+  G: '#d4a65a',
+  B: '#1d4ed8',
+  L: '#60a5fa',
+  D: '#1e293b',
+  S: '#f1c29b',
+  F: '#fb923c',
+  W: '#fff7ed',
 };
 
-const CORGI_FRAME_1: readonly string[] = [
-  '.........KK...KK....',
-  '........KOK..KOK....',
-  '........KPK..KPK....',
-  '.......KOPK.KOPK....',
-  '.......KOOOKOOOK....',
-  '......KLLLLLLLLKK...',
-  '...KK.KLOOLWWLOEKK..',
-  '..KWWKLOOOOWWOOOOK..',
-  '.KWWKOOOOOOWWWWOEKK.',
-  '.KWSKOOOOOOWWWWWWWK.',
-  '..KKKOOOOOOOWWWSSK..',
-  '..KDOOOOOOOOWWWKK...',
-  '..KDDOOOOOODWWWK....',
-  '...KKDDDDDDWWWWK....',
-  '....KWWKK.KKWWK.....',
-  '....KWWK...KWWK.....',
-  '.....KK.....KK......',
-  '....................',
+const SORCERESS_FRAME_1: readonly string[] = [
+  '......KKKK......',
+  '.....KBBBBK..KF.',
+  '....KBLLLLBKFWK.',
+  '....KBSSSSBKFFK.',
+  '....KBKSKSBK.GK.',
+  '.....KKGGKK..GK.',
+  '....KBBGGBBK.GK.',
+  '...KBLBGGGBLKGK.',
+  '...KBBBGGBBBKGK.',
+  '...KBBBBBBBBKGK.',
+  '....KDBBBBDK.GK.',
+  '....KDBGGDBK.GK.',
+  '....KDBBBBDK....',
+  '....KDDKKDDK....',
+  '....KDDK.KDK....',
+  '....KKKK.KKK....',
+  '................',
+  '................',
 ];
 
-const CORGI_FRAME_2: readonly string[] = [
-  '....................',
-  '.........KK...KK....',
-  '........KOK..KOK....',
-  '........KPK..KPK....',
-  '.......KOPK.KOPK....',
-  '.......KOOOKOOOK....',
-  '......KLLLLLLLLKK...',
-  '..KK..KLOOLWWLOEKK..',
-  '.KWWKKLOOOOWWOOOOK..',
-  '.KWSKOOOOOOWWWWOEKK.',
-  '..KKKOOOOOOWWWWWWWK.',
-  '..KDOOOOOOOOWWWSSK..',
-  '..KDDOOOOOODWWWK....',
-  '...KKDDDDDDWWWWK....',
-  '...KWWK....KKWWK....',
-  '...KWWK.....KWWK....',
-  '....KK.......KK.....',
-  '....................',
+const SORCERESS_FRAME_2: readonly string[] = [
+  '................',
+  '......KKKK...KF.',
+  '.....KBBBBK.FWK.',
+  '....KBLLLLBKFFK.',
+  '....KBSSSSBK.GK.',
+  '....KBKSKSBK.GK.',
+  '.....KKGGKK..GK.',
+  '....KBBGGBBK.GK.',
+  '...KBLBGGGBLKGK.',
+  '...KBBBGGBBBKGK.',
+  '...KBBBBBBBBKGK.',
+  '....KDBGGDBK.GK.',
+  '....KDBBBBDK....',
+  '....KDDKKDDK....',
+  '...KDDK...KDK...',
+  '...KKKK...KKK...',
+  '................',
+  '................',
+];
+
+// 2. Monk (Tunique ivoire & cyan + bâton de foudre)
+const MONK_PALETTE: Palette = {
+  K: '#10151d',
+  W: '#e2e8f0',
+  S: '#eac096',
+  C: '#0891b2',
+  L: '#67e8f9',
+  D: '#164e63',
+  G: '#d97706',
+  H: '#f8fafc',
+};
+
+const MONK_FRAME_1: readonly string[] = [
+  '.....KKKKKK.....',
+  '....KSSSSSSK.KL.',
+  '....KSKSKSSKHLK.',
+  '....KSSSSSSKCL..',
+  '.....KWWWWK.GK..',
+  '...KKWCCCCWK.GK.',
+  '..KWWCLCCLCWK.G.',
+  '..KWWCCCCCCWK.G.',
+  '...KKGGGGGKK.GK.',
+  '....KCDDDDCK.GK.',
+  '....KCDCCDCK....',
+  '....KDDKKDDK....',
+  '....KDDK.KDDK...',
+  '...KDDK...KDK...',
+  '...KKKK...KKK...',
+  '................',
+  '................',
+  '................',
+];
+
+const MONK_FRAME_2: readonly string[] = [
+  '................',
+  '.....KKKKKK..KL.',
+  '....KSSSSSSKHLK.',
+  '....KSKSKSSKCL..',
+  '....KSSSSSSKGK..',
+  '.....KWWWWK..GK.',
+  '...KKWCCCCWK.GK.',
+  '..KWWCLCCLCWK.G.',
+  '..KWWCCCCCCWK.G.',
+  '...KKGGGGGKK.GK.',
+  '....KCDDDDCK....',
+  '....KCDCCDCK....',
+  '....KDDKKDDK....',
+  '....KDDK.KDK....',
+  '....KKKK.KKK....',
+  '................',
+  '................',
+  '................',
+];
+
+// 3. Witch (Capuche occultiste pourpre + bâton du Chaos)
+const WITCH_PALETTE: Palette = {
+  K: '#120a18',
+  P: '#6b21a8',
+  L: '#c084fc',
+  D: '#2e1065',
+  S: '#e2d5e8',
+  E: '#f0abfc',
+  W: '#fdf4ff',
+  G: '#7e22ce',
+};
+
+const WITCH_FRAME_1: readonly string[] = [
+  '.....KKKKKK.....',
+  '....KPPPPPPK.KW.',
+  '...KPPDDDDPPKLEK',
+  '...KPDKEKEDPKPPK',
+  '...KPPDDDDPPK.DK',
+  '....KKLLLLKK..DK',
+  '...KPPPLPPPK..DK',
+  '..KPLPPPLPPLK.DK',
+  '..KPPDPPPDPPK.DK',
+  '...KDDDDDDDK..DK',
+  '...KDDPLPDDK....',
+  '...KDDDDDDDK....',
+  '...KDDKKKDDK....',
+  '...KDDK..KDK....',
+  '...KKKK..KKK....',
+  '................',
+  '................',
+  '................',
+];
+
+const WITCH_FRAME_2: readonly string[] = [
+  '................',
+  '.....KKKKKK..KW.',
+  '....KPPPPPPKLEK.',
+  '...KPPDDDDPPKPPK',
+  '...KPDKEKEDPK.DK',
+  '...KPPDDDDPPK.DK',
+  '....KKLLLLKK..DK',
+  '...KPPPLPPPK..DK',
+  '..KPLPPPLPPLK.DK',
+  '..KPPDPPPDPPK.DK',
+  '...KDDPLPDDK....',
+  '...KDDDDDDDK....',
+  '...KDDKKKDDK....',
+  '..KDDK....KDK...',
+  '..KKKK....KKK...',
+  '................',
+  '................',
+  '................',
+];
+
+// 4. Ranger (Capuche émeraude + arc de Wraeclast)
+const RANGER_PALETTE: Palette = {
+  K: '#0c1812',
+  G: '#059669',
+  L: '#34d399',
+  D: '#064e3b',
+  S: '#f0c49a',
+  B: '#78350f',
+  W: '#fef3c7',
+};
+
+const RANGER_FRAME_1: readonly string[] = [
+  '.....KKKKKK.....',
+  '....KGGGGGGK.KB.',
+  '...KGLLLLGGKBWK.',
+  '...KGSSSSGGKBWK.',
+  '...KGKSKSGGK.BK.',
+  '....KKBBBBKK.BK.',
+  '...KGGGBBGGK.BK.',
+  '..KGLGGBBGGLKBK.',
+  '..KGGGGBBGGGKBK.',
+  '...KDBBBBBDK.KB.',
+  '...KDDGGGDDK....',
+  '...KDDKKKDDK....',
+  '...KBBK..KBBK...',
+  '..KBBK....KBBK..',
+  '..KKKK....KKKK..',
+  '................',
+  '................',
+  '................',
+];
+
+const RANGER_FRAME_2: readonly string[] = [
+  '................',
+  '.....KKKKKK..KB.',
+  '....KGGGGGGKBWK.',
+  '...KGLLLLGGKBWK.',
+  '...KGSSSSGGK.BK.',
+  '...KGKSKSGGK.BK.',
+  '....KKBBBBKK.BK.',
+  '...KGGGBBGGK.BK.',
+  '..KGLGGBBGGLKBK.',
+  '..KGGGGBBGGGKBK.',
+  '...KDBBBBBDK.KB.',
+  '...KDDGGGDDK....',
+  '...KDDKKKDDK....',
+  '...KBBK..KBBK...',
+  '...KKKK..KKKK...',
+  '................',
+  '................',
+  '................',
+];
+
+// 5. Warrior (Heaume à cornes, armure lourde fer/cramoisi + masse/hache)
+const WARRIOR_PALETTE: Palette = {
+  K: '#141013',
+  M: '#94a3b8',
+  H: '#e2e8f0',
+  D: '#475569',
+  R: '#b91c1c',
+  L: '#ef4444',
+  G: '#d97706',
+  W: '#fef08a',
+};
+
+const WARRIOR_FRAME_1: readonly string[] = [
+  '..KK..KKKK..KK..',
+  '..KHK.KMMK.KHK..',
+  '...KHKMMMMKHKHHK',
+  '...KMMMMMMMMKMMK',
+  '...KMDKWWKDMKGGK',
+  '...KKRRRRRRKK.GK',
+  '..KMMMRRRRMMK.GK',
+  '.KHMMMRRRRMMHKGK',
+  '.KMMMGRRRRMMMKGK',
+  '..KDDDGGGGDDK.GK',
+  '..KDDMMMMMDDK...',
+  '..KDDMKKKMDDK...',
+  '..KDDK...KDDK...',
+  '..KMMK...KMMK...',
+  '..KKKK...KKKK...',
+  '................',
+  '................',
+  '................',
+];
+
+const WARRIOR_FRAME_2: readonly string[] = [
+  '................',
+  '..KK..KKKK..KK..',
+  '..KHK.KMMK.KHKHK',
+  '...KHKMMMMKHKMMK',
+  '...KMMMMMMMMKGGK',
+  '...KMDKWWKDMK.GK',
+  '...KKRRRRRRKK.GK',
+  '..KMMMRRRRMMK.GK',
+  '.KHMMMRRRRMMHKGK',
+  '.KMMMGRRRRMMMKGK',
+  '..KDDDGGGGDDK.GK',
+  '..KDDMMMMMDDK...',
+  '..KDDMKKKMDDK...',
+  '.KDDK.....KDDK..',
+  '.KKKK.....KKKK..',
+  '................',
+  '................',
+  '................',
+];
+
+// Cultiste à distance (16x16)
+const CULTIST_PALETTE: Palette = {
+  K: '#140a18',
+  D: '#3b1548',
+  P: '#7e22ce',
+  L: '#d8b4fe',
+  R: '#f43f5e',
+  Y: '#fde047',
+};
+
+const CULTIST_FRAME_1: readonly string[] = [
+  '.....KKKKKK.....',
+  '....KPPPPPPK....',
+  '...KPDDDDDDPK...',
+  '...KDKRKKRKDK...',
+  '...KPDDDDDDPK...',
+  '....KKLLLLKK....',
+  '...KPPDDDDPPK...',
+  '..KPLPDDDDPLPK..',
+  '..KPPPDDDDPPPK..',
+  '...KDDDDDDDDK...',
+  '...KDDPDDPDDK...',
+  '...KDDDDDDDDK...',
+  '....KDDKKDDK....',
+  '....KKKKKKKK....',
+  '................',
+  '................',
+];
+
+const CULTIST_FRAME_2: readonly string[] = [
+  '................',
+  '.....KKKKKK.....',
+  '....KPPPPPPK....',
+  '...KPDDDDDDPK...',
+  '...KDKYKKYKDK...',
+  '...KPDDDDDDPK...',
+  '....KKLLLLKK....',
+  '...KPPDDDDPPK...',
+  '..KPLPDDDDPLPK..',
+  '..KPPPDDDDPPPK..',
+  '...KDDDDDDDDK...',
+  '...KDDPDDPDDK...',
+  '....KDDKKDDK....',
+  '...KKKK..KKKK...',
+  '................',
+  '................',
+];
+
+// Main de Brèche (Breach Hand, 16x18)
+const BREACH_HAND_GRID: readonly string[] = [
+  '....KK..KK......',
+  '...KLLKKLLK.KK..',
+  '..KPLPKPLPKKLLK.',
+  '..KPPPKPPPKPLPK.',
+  '..KPPPKPPPKPPPK.',
+  '..KPPPPPPPPPPPK.',
+  '...KPPPLLLPPPK..',
+  '...KPPPLWLPPPK..',
+  '...KPPPPPPPPPK..',
+  '....KPPDDDPPK...',
+  '....KPDDDDDPK...',
+  '....KDDDDDDDK...',
+  '...KDDPPPPDDK...',
+  '..KDDPPPPPPDDK..',
+  '.KKDDDDDDDDDDKK.',
+  'KLLLLLLLLLLLLLLK',
+  '.KKKKKKKKKKKKKK.',
+  '................',
+];
+
+// Autel de Rituel (Ritual Altar, 16x18)
+const RITUAL_ALTAR_GRID: readonly string[] = [
+  '......KKKK......',
+  '.....KRRRRK.....',
+  '....KRRYYRRK....',
+  '....KRRRRRRK....',
+  '...KKDDDDDDKK...',
+  '..KDDWDDDDWDDK..',
+  '..KDDWWDDWWDDK..',
+  '...KDDDDDDDDK...',
+  '....KDDWWDDK....',
+  '...KGGDDDDGGK...',
+  '...KGGDRRDGGK...',
+  '...KGGDRRDGGK...',
+  '..KGGGDRRDGGGK..',
+  '..KDDDDDDDDDDK..',
+  '.KDDDRRRRRRDDDK.',
+  '.KKKKKKKKKKKKKK.',
+  '................',
+  '................',
+];
+
+// Crisis Fragment (14x14)
+const FRAGMENT_GRID: readonly string[] = [
+  '......KK......',
+  '.....KWWK.....',
+  '....KWHHWK....',
+  '...KWHCCHWK...',
+  '..KWHCCCCHWK..',
+  '.KWHCCWWCCHWK.',
+  '.KWHCWWWWCHWK.',
+  '..KHCCWWCCHK..',
+  '..KHHCCCCHHK..',
+  '...KHDDDCHK...',
+  '....KDDDDK....',
+  '.....KDDK.....',
+  '......KK......',
+  '..............',
+];
+
+// Support Gem Icon (16x16)
+const SUPPORT_GEM_GRID: readonly string[] = [
+  '.....KKKKKK.....',
+  '...KKGGGGGGKK...',
+  '..KGHHHHHHHHGK..',
+  '.KGHCCCCCCCCGHK.',
+  '.KGCWWWWWWWWCGK.',
+  'KGHCWWCCCCWWCHGK',
+  'KGHCWCCWWCCWCHGK',
+  'KGHCWCCWWCCWCHGK',
+  'KGHCWWCCCCWWCHGK',
+  '.KGCWWWWWWWWCGK.',
+  '.KGHCCCCCCCCGHK.',
+  '..KGDDDDDDDDGK..',
+  '...KKGGGGGGKK...',
+  '.....KKKKKK.....',
+  '................',
+  '................',
+];
+
+// Spirit Flame Icon (16x16)
+const SPIRIT_ICON_GRID: readonly string[] = [
+  '.......KK.......',
+  '......KYYK......',
+  '.....KYWWYK.....',
+  '....KYWWWWYK....',
+  '...KGGYWWYGGK...',
+  '..KGGYYWWYYGGK..',
+  '..KGYWWWWWYYGK..',
+  '.KGGYWWWWWWYGGK.',
+  '.KGGYYWWWWYYGGK.',
+  '..KGGGYYYYGGGK..',
+  '..KDDDDYYDDDDK..',
+  '...KDDDDDDDDK...',
+  '....KKDDDDKK....',
+  '......KKKK......',
+  '................',
+  '................',
+];
+
+// Life Flask Icon (12x16)
+const LIFE_FLASK_GRID: readonly string[] = [
+  '....KKKK....',
+  '....KGGK....',
+  '....KDDK....',
+  '...KKGGKK...',
+  '..KGRRRRGK..',
+  '.KGRHHRRRGK.',
+  '.KGRHHRRRGK.',
+  '.KGRRRRRRGK.',
+  '.KGRRRRRRGK.',
+  '.KGRDRRRDGK.',
+  '.KGDRRRRDGK.',
+  '..KDDDDDDK..',
+  '...KKKKKK...',
+  '............',
+  '............',
+  '............',
 ];
 
 // Slime Rouge (16x14)
@@ -900,6 +1295,27 @@ export function getSpriteBank(): SpriteBank {
       G: '#f59e0b',
       R: '#dc2626',
     }),
+    fragment_iron: bakeSprite(FRAGMENT_GRID, {
+      K: '#081a2e',
+      W: '#f0f9ff',
+      H: '#7dd3fc',
+      C: '#38bdf8',
+      D: '#0369a1',
+    }),
+    fragment_copper: bakeSprite(FRAGMENT_GRID, {
+      K: '#291206',
+      W: '#fff7ed',
+      H: '#fdba74',
+      C: '#fb923c',
+      D: '#c2410c',
+    }),
+    fragment_corrupted: bakeSprite(FRAGMENT_GRID, {
+      K: '#2a0812',
+      W: '#fff1f2',
+      H: '#fda4af',
+      C: '#f43f5e',
+      D: '#9f1239',
+    }),
   };
 
   const skillIcons: Record<SkillId, HTMLCanvasElement> = {
@@ -909,6 +1325,31 @@ export function getSpriteBank(): SpriteBank {
     contagion: contagionIcon,
     arc: arcIcon,
   };
+
+  const supportIcon = bakeSprite(SUPPORT_GEM_GRID, {
+    K: '#0c1518',
+    G: '#d4a65a',
+    H: '#fef08a',
+    C: '#34d399',
+    W: '#ecfdf5',
+    D: '#065f46',
+  });
+
+  const spiritIcon = bakeSprite(SPIRIT_ICON_GRID, {
+    K: '#1a1106',
+    Y: '#fde047',
+    W: '#fffbeb',
+    G: '#f59e0b',
+    D: '#92400e',
+  });
+
+  const lifeFlaskIcon = bakeSprite(LIFE_FLASK_GRID, {
+    K: '#140b0e',
+    G: '#c59b52',
+    D: '#590812',
+    R: '#dc2626',
+    H: '#fca5a5',
+  });
 
   const toScaledDataUrl = (src: HTMLCanvasElement, scale = 3): string => {
     const out = document.createElement('canvas');
@@ -922,11 +1363,27 @@ export function getSpriteBank(): SpriteBank {
     return out.toDataURL();
   };
 
+  const classes: Record<ClassId, AnimatedSprite> = {
+    sorceress: makeAnimated([SORCERESS_FRAME_1, SORCERESS_FRAME_2], SORCERESS_PALETTE),
+    monk: makeAnimated([MONK_FRAME_1, MONK_FRAME_2], MONK_PALETTE),
+    witch: makeAnimated([WITCH_FRAME_1, WITCH_FRAME_2], WITCH_PALETTE),
+    ranger: makeAnimated([RANGER_FRAME_1, RANGER_FRAME_2], RANGER_PALETTE),
+    warrior: makeAnimated([WARRIOR_FRAME_1, WARRIOR_FRAME_2], WARRIOR_PALETTE),
+  };
+
   cachedBank = {
-    corgi: makeAnimated([CORGI_FRAME_1, CORGI_FRAME_2], CORGI_PALETTE),
+    classes,
+    classIconUrls: {
+      sorceress: toScaledDataUrl(classes.sorceress.frames[0]!, 4),
+      monk: toScaledDataUrl(classes.monk.frames[0]!, 4),
+      witch: toScaledDataUrl(classes.witch.frames[0]!, 4),
+      ranger: toScaledDataUrl(classes.ranger.frames[0]!, 4),
+      warrior: toScaledDataUrl(classes.warrior.frames[0]!, 4),
+    },
     enemies: {
       slime: makeAnimated([SLIME_FRAME_1, SLIME_FRAME_2], SLIME_PALETTE),
       bat: makeAnimated([BAT_FRAME_1, BAT_FRAME_2], BAT_PALETTE),
+      cultist: makeAnimated([CULTIST_FRAME_1, CULTIST_FRAME_2], CULTIST_PALETTE),
       golem: makeAnimated([GOLEM_FRAME_1, GOLEM_FRAME_2], GOLEM_PALETTE),
       elite: makeAnimated([ELITE_FRAME_1, ELITE_FRAME_2], ELITE_PALETTE),
       boss: makeAnimated([BOSS_FRAME_1, BOSS_FRAME_2], BOSS_PALETTE),
@@ -937,9 +1394,9 @@ export function getSpriteBank(): SpriteBank {
       treeAutumn: bakeSprite(TREE_GRID, TREE_PALETTE_AUTUMN),
       tallGrass: bakeSprite(TALL_GRASS_GRID, {
         K: '#0e1d12',
-        H: '#5da642',
-        G: '#357331',
-        D: '#1e4722',
+        H: '#4a8536',
+        G: '#2a5a27',
+        D: '#18381b',
       }),
       rock: bakeSprite(ROCK_GRID, {
         K: '#14171f',
@@ -949,9 +1406,9 @@ export function getSpriteBank(): SpriteBank {
       }),
       desertRock: bakeSprite(ROCK_GRID, {
         K: '#261e16',
-        L: '#e6d5b8',
-        G: '#baa07c',
-        D: '#826b4e',
+        L: '#d4c3a3',
+        G: '#a68d6c',
+        D: '#705b42',
       }),
       tower: bakeSprite(TOWER_GRID, TOWER_PALETTE),
       waypoint: bakeSprite(WAYPOINT_GRID, WAYPOINT_PALETTE),
@@ -976,6 +1433,21 @@ export function getSpriteBank(): SpriteBank {
         W: '#e0f2fe',
         Y: '#fef9c3',
       }),
+      breachHand: bakeSprite(BREACH_HAND_GRID, {
+        K: '#160824',
+        P: '#9333ea',
+        L: '#d8b4fe',
+        W: '#faf5ff',
+        D: '#4c1d95',
+      }),
+      ritualAltar: bakeSprite(RITUAL_ALTAR_GRID, {
+        K: '#1a090d',
+        R: '#e11d48',
+        Y: '#fde047',
+        D: '#44333a',
+        W: '#f1f5f9',
+        G: '#9ca3af',
+      }),
     },
     skillIcons,
     skillIconUrls: {
@@ -992,6 +1464,9 @@ export function getSpriteBank(): SpriteBank {
       max_hp: toScaledDataUrl(pickups.health, 4),
       magnet: toScaledDataUrl(pickups.xp_magnet, 4),
     },
+    supportIconUrl: toScaledDataUrl(supportIcon, 3),
+    spiritIconUrl: toScaledDataUrl(spiritIcon, 3),
+    lifeFlaskIcon,
     chaosOrbUrl: toScaledDataUrl(pickups.chaos_orb, 3),
   };
 

@@ -1,16 +1,27 @@
 import {
   MAX_UNLOCKED_SKILLS,
+  type AtlasModifierChoice,
+  type AtlasModifierId,
+  type ClassDefinition,
+  type ClassId,
   type GameSettings,
+  type RunRecord,
   type ShopItem,
   type SkillId,
+  type SupportGemId,
   type UpgradeChoice,
 } from '../engine/types';
 import type { Enemy } from '../entities/Enemy';
 import type { Pickup } from '../entities/Pickup';
 import type { Player } from '../entities/Player';
 import type { SpriteBank } from '../graphics/Sprites';
+import {
+  SKILL_DEFINITIONS,
+  SPIRIT_BUFF_DEFINITIONS,
+  SUPPORT_GEM_DEFINITIONS,
+} from '../skills/SkillData';
 import type { SkillHudSlot } from '../skills/SkillSystem';
-import type { AtlasMap, AtlasStructure } from '../world/AtlasMap';
+import type { AtlasEncounter, AtlasMap, AtlasStructure } from '../world/AtlasMap';
 
 export interface HudSnapshot {
   player: Player;
@@ -23,6 +34,7 @@ export interface HudSnapshot {
   world: AtlasMap;
   enemies: Enemy[];
   activeBoss: Enemy | null;
+  activeEncounter: AtlasEncounter | null;
   nearestStructure: AtlasStructure | null;
   pickups: Pickup[];
   settings: GameSettings;
@@ -31,9 +43,11 @@ export interface HudSnapshot {
 export interface GameUICallbacks {
   onRestart: () => void;
   onResume: () => void;
+  onContinueEndless: () => void;
   onTogglePause: () => void;
-  onSelectStarter: (index: number) => void;
+  onSelectClass: (classId: ClassId) => void;
   onChooseUpgrade: (index: number) => void;
+  onChooseTablet: (modId: AtlasModifierId) => void;
   onOpenShop: () => void;
   onBuyShopItem: (index: number) => void;
   onRerollShop: () => void;
@@ -53,12 +67,17 @@ export class GameUI {
   private readonly pauseTriggerBtn: HTMLButtonElement;
   private readonly shopPromptBtn: HTMLButtonElement;
 
-  private readonly starterOverlay: HTMLElement;
-  private readonly starterCards: HTMLElement;
+  private readonly classOverlay: HTMLElement;
+  private readonly classCards: HTMLElement;
+  private readonly recordsBanner: HTMLElement;
 
   private readonly levelUpOverlay: HTMLElement;
+  private readonly levelUpBadge: HTMLElement;
   private readonly levelUpTitle: HTMLElement;
   private readonly levelUpCards: HTMLElement;
+
+  private readonly tabletOverlay: HTMLElement;
+  private readonly tabletCards: HTMLElement;
 
   private readonly shopOverlay: HTMLElement;
   private readonly shopTitle: HTMLElement;
@@ -81,13 +100,28 @@ export class GameUI {
   private readonly shakeCheckbox: HTMLInputElement;
   private readonly minimapCheckbox: HTMLInputElement;
 
+  private readonly victoryOverlay: HTMLElement;
+  private readonly victoryStatsEl: HTMLElement;
+  private readonly victoryBuildEl: HTMLElement;
+  private readonly victoryContinueBtn: HTMLButtonElement;
+  private readonly victoryRestartBtn: HTMLButtonElement;
+
   private readonly gameOverOverlay: HTMLElement;
+  private readonly gameOverTitle: HTMLElement;
   private readonly gameOverStatsEl: HTMLElement;
   private readonly gameOverBuildEl: HTMLElement;
   private readonly restartBtn: HTMLButtonElement;
 
   private toast: ToastMessage | null = null;
   private globeWavePhase = 0;
+
+  // Cache offscreen du fond de minimap (évite 121 appels fbm à 60 FPS)
+  private readonly minimapSize = 136;
+  private readonly minimapBgCanvas: HTMLCanvasElement;
+  private readonly minimapBgCtx: CanvasRenderingContext2D;
+  private minimapCacheX = Number.NaN;
+  private minimapCacheY = Number.NaN;
+  private minimapCacheFogVersion = -1;
 
   constructor(
     private readonly sprites: SpriteBank,
@@ -97,12 +131,17 @@ export class GameUI {
     this.pauseTriggerBtn = this.requireElement<HTMLButtonElement>('pause-trigger-btn');
     this.shopPromptBtn = this.requireElement<HTMLButtonElement>('shop-prompt-btn');
 
-    this.starterOverlay = this.requireElement<HTMLElement>('starter-overlay');
-    this.starterCards = this.requireElement<HTMLElement>('starter-cards');
+    this.classOverlay = this.requireElement<HTMLElement>('class-overlay');
+    this.classCards = this.requireElement<HTMLElement>('class-cards');
+    this.recordsBanner = this.requireElement<HTMLElement>('records-banner');
 
     this.levelUpOverlay = this.requireElement<HTMLElement>('levelup-overlay');
+    this.levelUpBadge = this.requireElement<HTMLElement>('levelup-badge');
     this.levelUpTitle = this.requireElement<HTMLElement>('levelup-title');
     this.levelUpCards = this.requireElement<HTMLElement>('levelup-cards');
+
+    this.tabletOverlay = this.requireElement<HTMLElement>('tablet-overlay');
+    this.tabletCards = this.requireElement<HTMLElement>('tablet-cards');
 
     this.shopOverlay = this.requireElement<HTMLElement>('shop-overlay');
     this.shopTitle = this.requireElement<HTMLElement>('shop-title');
@@ -125,14 +164,34 @@ export class GameUI {
     this.shakeCheckbox = this.requireElement<HTMLInputElement>('setting-screen-shake');
     this.minimapCheckbox = this.requireElement<HTMLInputElement>('setting-minimap');
 
+    this.victoryOverlay = this.requireElement<HTMLElement>('victory-overlay');
+    this.victoryStatsEl = this.requireElement<HTMLElement>('victory-stats');
+    this.victoryBuildEl = this.requireElement<HTMLElement>('victory-build');
+    this.victoryContinueBtn = this.requireElement<HTMLButtonElement>('victory-continue-btn');
+    this.victoryRestartBtn = this.requireElement<HTMLButtonElement>('victory-restart-btn');
+
     this.gameOverOverlay = this.requireElement<HTMLElement>('gameover-overlay');
+    this.gameOverTitle = this.requireElement<HTMLElement>('gameover-title');
     this.gameOverStatsEl = this.requireElement<HTMLElement>('gameover-stats');
     this.gameOverBuildEl = this.requireElement<HTMLElement>('gameover-build');
     this.restartBtn = this.requireElement<HTMLButtonElement>('restart-btn');
 
+    this.minimapBgCanvas = document.createElement('canvas');
+    this.minimapBgCanvas.width = this.minimapSize;
+    this.minimapBgCanvas.height = this.minimapSize;
+    const mCtx = this.minimapBgCanvas.getContext('2d');
+    if (!mCtx) throw new Error('Impossible de créer le cache de minimap');
+    this.minimapBgCtx = mCtx;
+
     this.shopChaosIcon.src = this.sprites.chaosOrbUrl;
     this.syncSettingsControls(initialSettings);
     this.bindEvents();
+  }
+
+  public invalidateMinimapCache(): void {
+    this.minimapCacheX = Number.NaN;
+    this.minimapCacheY = Number.NaN;
+    this.minimapCacheFogVersion = -1;
   }
 
   public showToast(title: string, subtitle: string, color = '#f6d38b', duration = 2.6): void {
@@ -164,24 +223,129 @@ export class GameUI {
     }
   }
 
-  public showStarterSelect(choices: UpgradeChoice[]): void {
+  public showClassSelect(classes: readonly ClassDefinition[], records: RunRecord): void {
     this.hideAllModals();
-    this.renderChoiceCards(this.starterCards, choices, (i) => this.callbacks.onSelectStarter(i));
-    this.starterOverlay.classList.remove('hidden');
+    this.classCards.innerHTML = '';
+
+    if (records.bestTimeSeconds > 0 || records.victories > 0) {
+      this.recordsBanner.classList.remove('hidden');
+      const vicStr =
+        records.fastestVictorySeconds !== null
+          ? `Victoires : <strong>${records.victories}</strong> (Record ${this.formatTime(records.fastestVictorySeconds)})`
+          : `Victoires : <strong>${records.victories}</strong>`;
+      this.recordsBanner.innerHTML = `<span>Meilleur temps : <strong>${this.formatTime(records.bestTimeSeconds)}</strong></span><span>Max tués : <strong>${records.bestKills}</strong></span><span>${vicStr}</span>`;
+    } else {
+      this.recordsBanner.classList.add('hidden');
+    }
+
+    classes.forEach((cls, index) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'upgrade-card';
+      card.style.borderColor = `${cls.accentColor}88`;
+      card.addEventListener('click', () => this.callbacks.onSelectClass(cls.id));
+
+      const hotkey = document.createElement('span');
+      hotkey.className = 'card-hotkey';
+      hotkey.textContent = `${index + 1}`;
+
+      const icon = document.createElement('img');
+      icon.className = 'card-icon';
+      icon.src = this.sprites.classIconUrls[cls.id];
+      icon.alt = cls.name;
+      icon.style.borderColor = cls.accentColor;
+
+      const title = document.createElement('div');
+      title.className = 'card-title';
+      title.textContent = cls.name;
+
+      const subtitle = document.createElement('div');
+      subtitle.className = 'class-subtitle';
+      subtitle.style.color = cls.accentColor;
+      subtitle.textContent = cls.title;
+
+      const skillRow = document.createElement('div');
+      skillRow.className = 'class-skill-row';
+      const sImg = document.createElement('img');
+      sImg.src = this.sprites.skillIconUrls[cls.starterSkill];
+      sImg.alt = SKILL_DEFINITIONS[cls.starterSkill].name;
+      const sSpan = document.createElement('span');
+      sSpan.textContent = SKILL_DEFINITIONS[cls.starterSkill].name;
+      skillRow.append(sImg, sSpan);
+
+      const desc = document.createElement('p');
+      desc.className = 'card-desc';
+      desc.textContent = cls.description;
+
+      const effect = document.createElement('div');
+      effect.className = 'card-effect';
+      effect.textContent = cls.bonusText;
+
+      card.append(hotkey, icon, title, subtitle, skillRow, desc, effect);
+      this.classCards.appendChild(card);
+    });
+
+    this.classOverlay.classList.remove('hidden');
   }
 
-  public hideStarterSelect(): void {
-    this.starterOverlay.classList.add('hidden');
+  public hideClassSelect(): void {
+    this.classOverlay.classList.add('hidden');
   }
 
-  public showLevelUp(level: number, choices: UpgradeChoice[]): void {
-    this.levelUpTitle.textContent = `Niveau ${level} atteint`;
+  public showLevelUp(level: number, choices: UpgradeChoice[], customTitle?: string): void {
+    const isRitual = Boolean(customTitle && customTitle.toLowerCase().includes('rituel'));
+    this.levelUpBadge.textContent = isRitual ? 'FAVEUR DE RITUEL' : 'NIVEAU SUPÉRIEUR !';
+    this.levelUpTitle.textContent = customTitle ?? `Niveau ${level} atteint`;
     this.renderChoiceCards(this.levelUpCards, choices, (i) => this.callbacks.onChooseUpgrade(i));
     this.levelUpOverlay.classList.remove('hidden');
   }
 
   public hideLevelUp(): void {
     this.levelUpOverlay.classList.add('hidden');
+  }
+
+  public showTabletSelect(tablets: readonly AtlasModifierChoice[]): void {
+    this.tabletCards.innerHTML = '';
+    tablets.forEach((tab, index) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'upgrade-card';
+      card.style.borderColor = `${tab.accentColor}99`;
+      card.addEventListener('click', () => this.callbacks.onChooseTablet(tab.id));
+
+      const hotkey = document.createElement('span');
+      hotkey.className = 'card-hotkey';
+      hotkey.textContent = `${index + 1}`;
+
+      const tag = document.createElement('span');
+      tag.className = 'card-tag';
+      tag.textContent = 'TABLETTE ATLAS';
+
+      const icon = document.createElement('img');
+      icon.className = 'card-icon';
+      icon.src = this.sprites.spiritIconUrl;
+      icon.alt = tab.title;
+
+      const title = document.createElement('div');
+      title.className = 'card-title';
+      title.textContent = tab.title;
+
+      const desc = document.createElement('p');
+      desc.className = 'card-desc';
+      desc.textContent = tab.description;
+
+      const effect = document.createElement('div');
+      effect.className = 'card-effect';
+      effect.textContent = tab.effectText;
+
+      card.append(hotkey, tag, icon, title, desc, effect);
+      this.tabletCards.appendChild(card);
+    });
+    this.tabletOverlay.classList.remove('hidden');
+  }
+
+  public hideTabletSelect(): void {
+    this.tabletOverlay.classList.add('hidden');
   }
 
   public showShop(structure: AtlasStructure, items: ShopItem[], chaosOrbs: number): void {
@@ -198,9 +362,13 @@ export class GameUI {
       card.disabled = !canAfford;
       card.addEventListener('click', () => this.callbacks.onBuyShopItem(index));
 
+      const hotkey = document.createElement('span');
+      hotkey.className = 'card-hotkey';
+      hotkey.textContent = `${index + 1}`;
+
       const costTag = document.createElement('span');
       costTag.className = 'card-tag tag-cost';
-      costTag.textContent = item.purchased ? 'ACHETÉ' : `${item.cost} Chaos`;
+      costTag.textContent = item.purchased ? 'INDISPONIBLE' : `${item.cost} Chaos`;
 
       const icon = document.createElement('img');
       icon.className = 'card-icon';
@@ -219,7 +387,7 @@ export class GameUI {
       effect.className = 'card-effect';
       effect.textContent = item.effectText;
 
-      card.append(costTag, icon, title, desc, effect);
+      card.append(hotkey, costTag, icon, title, desc, effect);
       this.shopItemsEl.appendChild(card);
     });
 
@@ -232,22 +400,30 @@ export class GameUI {
 
   public showPause(
     player: Player,
-    unlockedSkills: Array<{ id: SkillId; level: number; name: string }>,
+    unlockedSkills: Array<{ id: SkillId; level: number; name: string; supports: SupportGemId[] }>,
     elapsedSeconds: number,
     kills: number,
-    bossesDefeated: number
+    bossesDefeated: number,
+    towersActivated: number
   ): void {
     this.pauseStatsEl.innerHTML = '';
+    const cls = player.getClassDef();
+    const spiritLabel = player.spiritBuff ? SPIRIT_BUFF_DEFINITIONS[player.spiritBuff].name : 'Aucun';
+
     const rows: Array<[string, string]> = [
+      ['Classe', `${cls.name} (${cls.title})`],
       ['Niveau', `${player.level}`],
       ['Points de vie', `${Math.ceil(player.hp)} / ${player.maxHp}`],
+      ['Flacon de Vie', `${player.flaskCharges} / ${player.maxFlaskCharges}`],
+      ['Réserve d’Esprit', spiritLabel],
+      ['Crisis Fragments', `${player.crisisFragments.size} / 3`],
       ['Orbes de Chaos', `${player.chaosOrbs}`],
       ['Temps survécu', this.formatTime(elapsedSeconds)],
-      ['Monstres / Boss vaincus', `${kills} / ${bossesDefeated}`],
+      ['Monstres / Boss / Tours', `${kills} / ${bossesDefeated} / ${towersActivated}`],
       ["Dégâts d'attaque", `${Math.round(player.getDamageMultiplier() * 100)}%`],
       ["Vitesse d'attaque", `${Math.round(player.getAttackSpeedMultiplier() * 100)}%`],
       ['Vitesse de déplacement', `${Math.round((1 + player.moveSpeedBonus) * 100)}%`],
-      ['Rayon aimant XP', `${Math.round((1 + player.magnetBonus) * 100)}%`],
+      ['Zone d’effet (AoE)', `${Math.round(player.getAoeMultiplier() * 100)}%`],
     ];
 
     for (const [label, value] of rows) {
@@ -269,21 +445,60 @@ export class GameUI {
     this.pauseOverlay.classList.add('hidden');
   }
 
-  public showGameOver(
+  public showVictory(
     player: Player,
-    unlockedSkills: Array<{ id: SkillId; level: number; name: string }>,
+    unlockedSkills: Array<{ id: SkillId; level: number; name: string; supports: SupportGemId[] }>,
     elapsedSeconds: number,
     kills: number,
-    bossesDefeated: number
+    bossesDefeated: number,
+    records: RunRecord
   ): void {
     this.hideAllModals();
+    this.victoryStatsEl.innerHTML = '';
+
+    const cards: Array<[string, string]> = [
+      ['Classe', player.getClassDef().name],
+      ['Temps de victoire', this.formatTime(elapsedSeconds)],
+      ['Ennemis éliminés', `${kills}`],
+      ['Boss vaincus / Victoires', `${bossesDefeated} / ${records.victories}`],
+    ];
+
+    for (const [label, val] of cards) {
+      const box = document.createElement('div');
+      box.className = 'gameover-stat-card';
+      const s = document.createElement('span');
+      s.textContent = label;
+      const strong = document.createElement('strong');
+      strong.textContent = val;
+      box.append(s, strong);
+      this.victoryStatsEl.appendChild(box);
+    }
+
+    this.renderSkillPills(this.victoryBuildEl, unlockedSkills);
+    this.victoryOverlay.classList.remove('hidden');
+  }
+
+  public hideVictory(): void {
+    this.victoryOverlay.classList.add('hidden');
+  }
+
+  public showGameOver(
+    player: Player,
+    unlockedSkills: Array<{ id: SkillId; level: number; name: string; supports: SupportGemId[] }>,
+    elapsedSeconds: number,
+    kills: number,
+    bossesDefeated: number,
+    records: RunRecord
+  ): void {
+    this.hideAllModals();
+    this.gameOverTitle.textContent = `${player.getClassDef().name} est tombé !`;
     this.gameOverStatsEl.innerHTML = '';
 
     const cards: Array<[string, string]> = [
-      ['Temps survécu', this.formatTime(elapsedSeconds)],
+      ['Temps (Record)', `${this.formatTime(elapsedSeconds)} (${this.formatTime(records.bestTimeSeconds)})`],
       ['Niveau atteint', `Niv. ${player.level}`],
       ['Ennemis éliminés', `${kills}`],
-      ['Boss vaincus / Chaos', `${bossesDefeated} / ${player.chaosOrbs}`],
+      ['Boss / Fragments', `${bossesDefeated} / ${player.crisisFragments.size}/3`],
     ];
 
     for (const [label, val] of cards) {
@@ -302,10 +517,12 @@ export class GameUI {
   }
 
   public hideAllModals(): void {
-    this.starterOverlay.classList.add('hidden');
+    this.classOverlay.classList.add('hidden');
     this.levelUpOverlay.classList.add('hidden');
+    this.tabletOverlay.classList.add('hidden');
     this.shopOverlay.classList.add('hidden');
     this.pauseOverlay.classList.add('hidden');
+    this.victoryOverlay.classList.add('hidden');
     this.gameOverOverlay.classList.add('hidden');
     this.shopPromptBtn.classList.add('hidden');
   }
@@ -317,36 +534,89 @@ export class GameUI {
     ctx.save();
     ctx.imageSmoothingEnabled = false;
 
-    // 1. Chrono, zone & vague en haut au centre + Barre de Boss PoE si un Boss est actif
+    // 0. Légère vignette sombre Dark Fantasy sur les bords de l'écran
+    this.renderDarkFantasyVignette(ctx, w, h);
+
+    // 1. Chrono, zone & vague en haut + Barre de Boss ou compteur de Brèche/Rituel
     this.renderTopCenterTimer(ctx, w, snap.elapsedSeconds, snap.biomeLabel, snap.wave, snap.kills);
     if (snap.activeBoss && snap.activeBoss.alive) {
       this.renderBossHealthBar(ctx, w, snap.activeBoss);
+    } else if (snap.activeEncounter && snap.activeEncounter.status === 'active') {
+      this.renderEncounterBanner(ctx, w, snap.activeEncounter);
     }
 
-    // 2. Boussole directionnelle vers la prochaine Citadelle / Forteresse / Donjon
+    // 2. Boussole directionnelle colorée vers la prochaine Citadelle / Burning Monolith
     if (snap.nearestStructure && !snap.activeBoss) {
       this.renderStructureCompass(ctx, w, h, snap.player, snap.nearestStructure);
     }
 
-    // 3. Minimap streaming centrée sur le joueur (haut droite)
+    // 3. Minimap streaming mise en cache (haut droite) avec brouillard de guerre
     if (snap.settings.showMinimap && w >= 520) {
       this.renderStreamingMinimap(ctx, w, snap);
     }
 
-    // 4. UX Path of Exile 2 en bas d'écran :
-    //    - Globe de Vie cramoisi en bas à gauche
-    //    - 3 slots de sorts au centre
-    //    - Médaillon Orbes de Chaos + Reliques en bas à droite
+    // 4. HUD Path of Exile 2 en bas d'écran :
     //    - Barre d'XP dorée segmentée PoE 2 tout en bas
+    //    - Globe de Vie cramoisi + Flacon de Vie [F] + indicateur Roulade [Espace]
+    //    - 3 slots de sorts (+ sockets Support Gems) + Slot Spirit + 3 Crisis Fragments
+    //    - Médaillon Orbes de Chaos & stats en bas à droite
     this.renderPoE2XpBar(ctx, w, h, snap.player);
     this.renderPoE2LifeGlobe(ctx, h, snap.player);
-    this.renderPoE2SkillHotbar(ctx, w, h, snap.skillSlots);
+    this.renderPoE2LifeFlask(ctx, h, snap.player);
+    this.renderPoE2SkillHotbar(ctx, w, h, snap.skillSlots, snap.player);
     this.renderPoE2ChaosAndStats(ctx, w, h, snap.player);
 
     if (this.toast) {
-      this.renderToast(ctx, w, this.toast, Boolean(snap.activeBoss));
+      this.renderToast(ctx, w, this.toast, Boolean(snap.activeBoss || snap.activeEncounter));
     }
 
+    ctx.restore();
+  }
+
+  private renderDarkFantasyVignette(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const cx = w / 2;
+    const cy = h / 2;
+    const outerR = Math.hypot(cx, cy);
+    const grad = ctx.createRadialGradient(cx, cy, outerR * 0.48, cx, cy, outerR);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    grad.addColorStop(1, 'rgba(4, 6, 10, 0.56)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  private renderEncounterBanner(
+    ctx: CanvasRenderingContext2D,
+    canvasWidth: number,
+    enc: AtlasEncounter
+  ): void {
+    const barW = 280;
+    const barH = 14;
+    const x = Math.round((canvasWidth - barW) / 2);
+    const y = 68;
+    const ratio = Math.max(0, Math.min(1, enc.timer / enc.duration));
+    const color = enc.kind === 'breach' ? '#c084fc' : '#f43f5e';
+    const label =
+      enc.kind === 'breach'
+        ? `BRÈCHE OUVERTE — ${Math.ceil(enc.timer)}s`
+        : `RITUEL ACTIF — SURVIVEZ ${Math.ceil(enc.timer)}s`;
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.font = '800 12px system-ui, sans-serif';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#090b10';
+    ctx.strokeText(label, canvasWidth / 2, y - 3);
+    ctx.fillStyle = color;
+    ctx.fillText(label, canvasWidth / 2, y - 3);
+
+    ctx.fillStyle = 'rgba(15, 12, 20, 0.92)';
+    ctx.fillRect(x, y, barW, barH);
+    ctx.fillStyle = color;
+    ctx.fillRect(x + 2, y + 2, Math.round((barW - 4) * ratio), barH - 4);
+    ctx.strokeStyle = '#a89060';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, barW, barH);
     ctx.restore();
   }
 
@@ -358,19 +628,16 @@ export class GameUI {
 
     ctx.save();
 
-    // Ombre extérieure
     ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
     ctx.beginPath();
     ctx.arc(cx, cy + 3, radius + 6, 0, Math.PI * 2);
     ctx.fill();
 
-    // Fond sombre du globe de verre
     ctx.fillStyle = '#18090d';
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.fill();
 
-    // Clip interne pour le liquide cramoisi animé façon PoE 2
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, radius - 2, 0, Math.PI * 2);
@@ -393,7 +660,6 @@ export class GameUI {
     ctx.closePath();
     ctx.fill();
 
-    // Ligne lumineuse à la surface du liquide
     if (hpRatio > 0.03 && hpRatio < 0.98) {
       ctx.strokeStyle = 'rgba(255, 180, 185, 0.55)';
       ctx.lineWidth = 2;
@@ -406,7 +672,6 @@ export class GameUI {
       ctx.stroke();
     }
 
-    // Reflet de verre brillant en haut à gauche
     const sheen = ctx.createRadialGradient(cx - 18, cy - 20, 4, cx - 14, cy - 14, 34);
     sheen.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
     sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
@@ -414,7 +679,6 @@ export class GameUI {
     ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
     ctx.restore();
 
-    // Cadre ornemental bronze PoE 2
     ctx.strokeStyle = '#382a1a';
     ctx.lineWidth = 6;
     ctx.beginPath();
@@ -427,7 +691,6 @@ export class GameUI {
     ctx.arc(cx, cy, radius + 2, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Texte PV net au centre du globe
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = '900 14px system-ui, sans-serif';
@@ -454,6 +717,72 @@ export class GameUI {
     ctx.restore();
   }
 
+  private renderPoE2LifeFlask(ctx: CanvasRenderingContext2D, canvasHeight: number, player: Player): void {
+    const x = 124;
+    const y = canvasHeight - 98;
+    const w = 36;
+    const h = 64;
+
+    ctx.save();
+    // Socle de la fiole de Vie PoE 2
+    ctx.fillStyle = 'rgba(14, 15, 20, 0.92)';
+    ctx.strokeStyle = player.flaskCharges > 0 ? '#c59b52' : '#475569';
+    ctx.lineWidth = 2;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+
+    // Remplissage liquide proportionnel aux 3 charges + progression de recharge
+    const totalRatio =
+      (player.flaskCharges + player.flaskChargeProgress / player.killsPerFlaskCharge) /
+      player.maxFlaskCharges;
+    const fillH = Math.round((h - 6) * Math.min(1, totalRatio));
+    if (fillH > 0) {
+      const grad = ctx.createLinearGradient(x, y + h - fillH, x, y + h);
+      grad.addColorStop(0, '#f43f5e');
+      grad.addColorStop(1, '#881337');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x + 3, y + h - 3 - fillH, w - 6, fillH);
+    }
+
+    // 2 traits séparant les 3 charges
+    ctx.strokeStyle = 'rgba(10, 8, 12, 0.78)';
+    ctx.lineWidth = 1.5;
+    for (let i = 1; i < player.maxFlaskCharges; i++) {
+      const sy = Math.round(y + (h * i) / player.maxFlaskCharges);
+      ctx.beginPath();
+      ctx.moveTo(x + 2, sy);
+      ctx.lineTo(x + w - 2, sy);
+      ctx.stroke();
+    }
+
+    // Icône pixelisée de fiole centrée
+    ctx.globalAlpha = player.flaskCharges > 0 ? 0.95 : 0.45;
+    ctx.drawImage(this.sprites.lifeFlaskIcon, x + 6, y + 8, 24, 32);
+    ctx.globalAlpha = 1;
+
+    // Compteur & touche [F]
+    ctx.fillStyle = 'rgba(10, 12, 16, 0.9)';
+    ctx.fillRect(x + 2, y + h - 16, w - 4, 14);
+    ctx.font = 'bold 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = player.flaskCharges > 0 ? '#fda4af' : '#94a3b8';
+    ctx.fillText(`F (${player.flaskCharges})`, x + w / 2, y + h - 9);
+
+    // Petit indicateur Roulade (Espace) juste au-dessus
+    const rollCd = player.getDodgeCooldownRatio();
+    const ry = y - 16;
+    ctx.fillStyle = 'rgba(12, 16, 22, 0.85)';
+    ctx.fillRect(x, ry, w, 12);
+    ctx.fillStyle = rollCd <= 0.01 ? '#38bdf8' : '#475569';
+    ctx.fillRect(x + 1, ry + 1, Math.round((w - 2) * (1 - rollCd)), 10);
+    ctx.font = 'bold 8px system-ui, sans-serif';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText('ROLL', x + w / 2, ry + 6.5);
+
+    ctx.restore();
+  }
+
   private renderPoE2XpBar(
     ctx: CanvasRenderingContext2D,
     canvasWidth: number,
@@ -468,11 +797,9 @@ export class GameUI {
     const ratio = Math.max(0, Math.min(1, player.xp / player.xpToNext));
 
     ctx.save();
-    // Fond de la barre d'XP PoE 2
     ctx.fillStyle = 'rgba(12, 14, 18, 0.94)';
     ctx.fillRect(x, y, barW, barH);
 
-    // Remplissage doré / ambre lumineux
     const grad = ctx.createLinearGradient(x, y, x, y + barH);
     grad.addColorStop(0, '#f7d674');
     grad.addColorStop(0.5, '#d49a2a');
@@ -480,7 +807,6 @@ export class GameUI {
     ctx.fillStyle = grad;
     ctx.fillRect(x + 1, y + 1, Math.round((barW - 2) * ratio), barH - 2);
 
-    // 10 segments verticaux iconiques de Path of Exile
     ctx.strokeStyle = 'rgba(15, 13, 10, 0.72)';
     ctx.lineWidth = 1.5;
     for (let i = 1; i < 10; i++) {
@@ -491,19 +817,17 @@ export class GameUI {
       ctx.stroke();
     }
 
-    // Cadre bronze fin
     ctx.strokeStyle = '#9c7c48';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(x, y, barW, barH);
 
-    // Libellé niveau & % centré
     const pct = Math.floor(ratio * 100);
     ctx.font = 'bold 10px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = 'rgba(10, 10, 12, 0.9)';
-    const label = `NIVEAU ${player.level}  •  XP ${pct}%`;
+    const label = `${player.getClassDef().name.toUpperCase()}  •  NIV ${player.level}  •  XP ${pct}%`;
     ctx.strokeText(label, x + barW / 2, y + barH / 2 + 0.5);
     ctx.fillStyle = '#fff9e6';
     ctx.fillText(label, x + barW / 2, y + barH / 2 + 0.5);
@@ -514,7 +838,8 @@ export class GameUI {
     ctx: CanvasRenderingContext2D,
     canvasWidth: number,
     canvasHeight: number,
-    slots: SkillHudSlot[]
+    slots: SkillHudSlot[],
+    player: Player
   ): void {
     const slotCount = MAX_UNLOCKED_SKILLS;
     const slotSize = 52;
@@ -523,12 +848,61 @@ export class GameUI {
     const startX = Math.round((canvasWidth - totalW) / 2);
     const y = canvasHeight - slotSize - 30;
 
+    // 3 sockets de Crisis Fragments centrés juste au-dessus de la hotbar
+    const fragY = y - 22;
+    const fragOrder: Array<{ key: 'iron' | 'copper' | 'corrupted'; color: string; sprite: HTMLCanvasElement }> = [
+      { key: 'iron', color: '#38bdf8', sprite: this.sprites.pickups.fragment_iron },
+      { key: 'copper', color: '#fb923c', sprite: this.sprites.pickups.fragment_copper },
+      { key: 'corrupted', color: '#f43f5e', sprite: this.sprites.pickups.fragment_corrupted },
+    ];
+    const fragStartX = Math.round(canvasWidth / 2 - 42);
+    for (let i = 0; i < fragOrder.length; i++) {
+      const f = fragOrder[i]!;
+      const fx = fragStartX + i * 32;
+      const owned = player.crisisFragments.has(f.key);
+      ctx.fillStyle = 'rgba(11, 14, 20, 0.88)';
+      ctx.strokeStyle = owned ? f.color : '#334155';
+      ctx.lineWidth = owned ? 2 : 1.2;
+      ctx.fillRect(fx, fragY, 20, 18);
+      ctx.strokeRect(fx, fragY, 20, 18);
+      if (owned) {
+        ctx.drawImage(f.sprite, fx + 3, fragY + 2, 14, 14);
+      }
+    }
+
     // Socle sombre PoE sous les 3 compétences
     ctx.fillStyle = 'rgba(13, 16, 22, 0.88)';
     ctx.strokeStyle = '#6b563a';
     ctx.lineWidth = 2;
     ctx.fillRect(startX - 8, y - 6, totalW + 16, slotSize + 12);
     ctx.strokeRect(startX - 8, y - 6, totalW + 16, slotSize + 12);
+
+    // Slot Spirit Buff à gauche de la hotbar (si débloqué)
+    if (player.spiritBuff) {
+      const spDef = SPIRIT_BUFF_DEFINITIONS[player.spiritBuff];
+      const spX = startX - 58;
+      const spY = y + 4;
+      ctx.fillStyle = 'rgba(13, 16, 22, 0.92)';
+      ctx.strokeStyle = spDef.color;
+      ctx.lineWidth = 2;
+      ctx.fillRect(spX, spY, 42, 44);
+      ctx.strokeRect(spX, spY, 42, 44);
+
+      ctx.fillStyle = spDef.color;
+      ctx.font = 'bold 9px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('SPIRIT', spX + 21, spY + 12);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 8px system-ui, sans-serif';
+      const shortName =
+        player.spiritBuff === 'herald_of_ash'
+          ? 'ASH'
+          : player.spiritBuff === 'blasphemy'
+            ? 'CURSE'
+            : 'THUNDER';
+      ctx.fillText(shortName, spX + 21, spY + 30);
+    }
 
     for (let i = 0; i < slotCount; i++) {
       const sx = startX + i * (slotSize + gap);
@@ -550,6 +924,20 @@ export class GameUI {
         ctx.strokeStyle = slot.active ? '#38bdf8' : '#c99c52';
         ctx.lineWidth = slot.active ? 2.5 : 2;
         ctx.strokeRect(sx, y, slotSize, slotSize);
+
+        // Sockets de Gemmes de Support attachées (haut gauche de l'icône)
+        for (let s = 0; s < 2; s++) {
+          const supId = slot.supports[s];
+          const px = sx + 6 + s * 10;
+          const py = y + 6;
+          ctx.fillStyle = supId ? SUPPORT_GEM_DEFINITIONS[supId].color : 'rgba(15, 23, 42, 0.85)';
+          ctx.strokeStyle = '#090b10';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
 
         ctx.fillStyle = 'rgba(10, 13, 18, 0.94)';
         ctx.fillRect(sx + slotSize - 20, y + slotSize - 15, 18, 13);
@@ -584,7 +972,6 @@ export class GameUI {
     ctx.fillRect(x, y, boxW, boxH);
     ctx.strokeRect(x, y, boxW, boxH);
 
-    // Orbes de Chaos (icône pixel + compteur)
     const orbSprite = this.sprites.pickups.chaos_orb;
     ctx.drawImage(orbSprite, x + 10, y + 8, 28, 28);
 
@@ -597,15 +984,13 @@ export class GameUI {
     ctx.font = 'bold 10px system-ui, sans-serif';
     ctx.fillText('ORBES DE CHAOS', x + 44, y + 25);
 
-    // Séparateur
     ctx.fillStyle = '#2d3442';
     ctx.fillRect(x + 8, y + 41, boxW - 16, 1);
 
-    // Bonus stats
     const spdPct = Math.round(player.moveSpeedBonus * 100);
     const atkPct = Math.round(player.attackSpeedBonus * 100);
     const dmgPct = Math.round(player.damageBonus * 100);
-    const magPct = Math.round(player.magnetBonus * 100);
+    const aoePct = Math.round(player.aoeBonus * 100);
 
     ctx.font = 'bold 11px system-ui, sans-serif';
     ctx.fillStyle = '#fbbf24';
@@ -616,7 +1001,7 @@ export class GameUI {
     ctx.fillStyle = '#7dd3fc';
     ctx.fillText(`VIT +${spdPct}%`, x + 10, y + 64);
     ctx.fillStyle = '#c084fc';
-    ctx.fillText(`MAG +${magPct}%`, x + 78, y + 64);
+    ctx.fillText(`AOE +${aoePct}%`, x + 78, y + 64);
 
     ctx.restore();
   }
@@ -662,7 +1047,6 @@ export class GameUI {
     const ratio = Math.max(0, Math.min(1, boss.hp / boss.maxHp));
 
     ctx.save();
-    // Nom du Boss style PoE 2
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     ctx.font = '800 13px system-ui, sans-serif';
@@ -673,7 +1057,6 @@ export class GameUI {
     ctx.fillStyle = '#fde68a';
     ctx.fillText(title.toUpperCase(), canvasWidth / 2, y - 3);
 
-    // Barre de PV du Boss
     ctx.fillStyle = 'rgba(18, 9, 12, 0.94)';
     ctx.fillRect(x, y, barW, barH);
 
@@ -704,7 +1087,7 @@ export class GameUI {
     const dx = structure.x - player.x;
     const dy = structure.y - player.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 320) return; // Déjà visible à l'écran
+    if (dist < 320) return;
 
     const angle = Math.atan2(dy, dx);
     const padX = Math.min(canvasWidth * 0.36, 360);
@@ -716,8 +1099,7 @@ export class GameUI {
     ctx.translate(ix, iy);
     ctx.rotate(angle);
 
-    // Flèche dorée PoE
-    ctx.fillStyle = '#facc15';
+    ctx.fillStyle = structure.beamColor;
     ctx.strokeStyle = '#14100c';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -739,65 +1121,130 @@ export class GameUI {
     const meters = Math.round(dist / 12);
     const text = `${structure.name} (${meters}m)`;
     ctx.strokeText(text, ix, iy + 10);
-    ctx.fillStyle = '#fde68a';
+    ctx.fillStyle = structure.beamColor;
     ctx.fillText(text, ix, iy + 10);
     ctx.restore();
   }
 
+  private updateMinimapBackgroundCache(snap: HudSnapshot, worldRange: number): void {
+    const movedDist = Math.hypot(
+      snap.player.x - this.minimapCacheX,
+      snap.player.y - this.minimapCacheY
+    );
+    if (
+      !Number.isNaN(movedDist) &&
+      movedDist < 42 &&
+      this.minimapCacheFogVersion === snap.world.fogVersion
+    ) {
+      return;
+    }
+
+    this.minimapCacheX = snap.player.x;
+    this.minimapCacheY = snap.player.y;
+    this.minimapCacheFogVersion = snap.world.fogVersion;
+
+    const size = this.minimapSize;
+    const mctx = this.minimapBgCtx;
+    const cells = 12;
+    const cellPx = size / cells;
+
+    for (let gy = 0; gy < cells; gy++) {
+      for (let gx = 0; gx < cells; gx++) {
+        const wx = snap.player.x + ((gx + 0.5) / cells - 0.5) * worldRange * 2;
+        const wy = snap.player.y + ((gy + 0.5) / cells - 0.5) * worldRange * 2;
+        const revealed = snap.world.isFogRevealedAt(wx, wy);
+
+        if (!revealed) {
+          mctx.fillStyle = '#0a0d13';
+        } else {
+          const b = snap.world.getBiomeAt(wx, wy);
+          mctx.fillStyle =
+            b === 'forest'
+              ? '#1e4023'
+              : b === 'desert'
+                ? '#78684e'
+                : b === 'corrupted'
+                  ? '#3b1924'
+                  : '#2b323e';
+        }
+        mctx.fillRect(
+          Math.floor(gx * cellPx),
+          Math.floor(gy * cellPx),
+          Math.ceil(cellPx) + 1,
+          Math.ceil(cellPx) + 1
+        );
+      }
+    }
+  }
+
   private renderStreamingMinimap(ctx: CanvasRenderingContext2D, canvasWidth: number, snap: HudSnapshot): void {
-    const size = 132;
+    const size = this.minimapSize;
     const mx = canvasWidth - size - 16;
     const my = 52;
-    const worldRange = 2200; // Rayon visible autour du joueur sur la minimap
-    const scale = (size / 2) / worldRange;
+    const worldRange = 2300;
+    const scale = size / 2 / worldRange;
     const centerX = mx + size / 2;
     const centerY = my + size / 2;
 
+    this.updateMinimapBackgroundCache(snap, worldRange);
+
     ctx.save();
-    ctx.fillStyle = 'rgba(10, 14, 20, 0.88)';
+    ctx.fillStyle = 'rgba(10, 14, 20, 0.9)';
     ctx.fillRect(mx - 2, my - 2, size + 4, size + 4);
 
-    // Clip dans le carré de minimap
     ctx.save();
     ctx.beginPath();
     ctx.rect(mx, my, size, size);
     ctx.clip();
 
-    // Échantillonnage rapide par tuiles grossières de biomes autour du joueur (11x11 = 121 appels ultra rapides)
-    const cells = 11;
-    const cellPx = size / cells;
-    for (let gy = 0; gy < cells; gy++) {
-      for (let gx = 0; gx < cells; gx++) {
-        const wx = snap.player.x + ((gx + 0.5) / cells - 0.5) * worldRange * 2;
-        const wy = snap.player.y + ((gy + 0.5) / cells - 0.5) * worldRange * 2;
-        const b = snap.world.getBiomeAt(wx, wy);
-        ctx.fillStyle =
-          b === 'forest'
-            ? '#244d2a'
-            : b === 'desert'
-              ? '#8f7d5e'
-              : b === 'corrupted'
-                ? '#45202b'
-                : '#353d4a';
-        ctx.fillRect(mx + gx * cellPx, my + gy * cellPx, Math.ceil(cellPx), Math.ceil(cellPx));
-      }
+    // Fond de biomes & brouillard de guerre pré-rendu en cache
+    ctx.drawImage(this.minimapBgCanvas, mx, my);
+
+    // Tours Précurseur
+    const towers = snap.world.getTowers();
+    for (let i = 0; i < towers.length; i++) {
+      const t = towers[i];
+      if (!t) continue;
+      const tx = centerX + (t.x - snap.player.x) * scale;
+      const ty = centerY + (t.y - snap.player.y) * scale;
+      if (tx < mx - 4 || tx > mx + size + 4 || ty < my - 4 || ty > my + size + 4) continue;
+      ctx.fillStyle = t.activated ? '#38bdf8' : '#e2e8f0';
+      ctx.fillRect(Math.round(tx - 2), Math.round(ty - 2), 5, 5);
     }
 
-    // Citadelles / Forteresses / Donjons
-    for (const s of snap.world.getStructures()) {
+    // Rencontres Breach (violet) & Ritual (rose) révélées
+    const encounters = snap.world.getEncounters();
+    for (let i = 0; i < encounters.length; i++) {
+      const enc = encounters[i];
+      if (!enc || enc.status === 'completed') continue;
+      if (!snap.world.isFogRevealedAt(enc.x, enc.y)) continue;
+      const ex = centerX + (enc.x - snap.player.x) * scale;
+      const ey = centerY + (enc.y - snap.player.y) * scale;
+      if (ex < mx - 4 || ex > mx + size + 4 || ey < my - 4 || ey > my + size + 4) continue;
+      ctx.fillStyle = enc.kind === 'breach' ? '#c084fc' : '#fb7185';
+      ctx.beginPath();
+      ctx.arc(Math.round(ex), Math.round(ey), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Citadelles / Forteresses / Donjons / Burning Monolith (toujours visibles grâce à leurs faisceaux)
+    const structures = snap.world.getStructures();
+    for (let i = 0; i < structures.length; i++) {
+      const s = structures[i];
+      if (!s) continue;
       const sx = centerX + (s.x - snap.player.x) * scale;
       const sy = centerY + (s.y - snap.player.y) * scale;
       if (sx < mx - 6 || sx > mx + size + 6 || sy < my - 6 || sy > my + size + 6) continue;
 
-      ctx.fillStyle =
-        s.status === 'cleared' ? '#38bdf8' : s.status === 'active' ? '#ef4444' : '#facc15';
+      ctx.fillStyle = s.status === 'cleared' ? '#64748b' : s.beamColor;
       ctx.strokeStyle = '#090b10';
       ctx.lineWidth = 1.5;
-      ctx.fillRect(Math.round(sx - 4), Math.round(sy - 4), 8, 8);
-      ctx.strokeRect(Math.round(sx - 4), Math.round(sy - 4), 8, 8);
+      const sSize = s.kind === 'monolith' ? 10 : 8;
+      ctx.fillRect(Math.round(sx - sSize / 2), Math.round(sy - sSize / 2), sSize, sSize);
+      ctx.strokeRect(Math.round(sx - sSize / 2), Math.round(sy - sSize / 2), sSize, sSize);
     }
 
-    // Drops importants (Chaos Orbs, Reliques, Aimant)
+    // Drops importants
     for (let i = 0; i < snap.pickups.length; i++) {
       const p = snap.pickups[i];
       if (!p || !p.alive || !p.isImportantDrop()) continue;
@@ -808,7 +1255,7 @@ export class GameUI {
       ctx.fillRect(Math.round(px - 2), Math.round(py - 2), 4, 4);
     }
 
-    // Ennemis (Élites / Boss mis en valeur)
+    // Ennemis
     for (let i = 0; i < snap.enemies.length; i++) {
       const e = snap.enemies[i];
       if (!e || !e.alive) continue;
@@ -822,7 +1269,7 @@ export class GameUI {
         ctx.fillStyle = '#facc15';
         ctx.fillRect(Math.round(ex - 2), Math.round(ey - 2), 4, 4);
       } else {
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.75)';
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.72)';
         ctx.fillRect(Math.round(ex - 1), Math.round(ey - 1), 2, 2);
       }
     }
@@ -835,7 +1282,6 @@ export class GameUI {
 
     ctx.restore();
 
-    // Cadre bronze PoE 2
     ctx.strokeStyle = '#8c6d46';
     ctx.lineWidth = 2;
     ctx.strokeRect(mx - 1, my - 1, size + 2, size + 2);
@@ -846,18 +1292,18 @@ export class GameUI {
     ctx: CanvasRenderingContext2D,
     canvasWidth: number,
     toast: ToastMessage,
-    hasBossBar: boolean
+    hasTopBar: boolean
   ): void {
     const alpha = Math.min(1, toast.timer * 2.5, (toast.maxTimer - toast.timer + 0.15) * 4);
     const cx = Math.round(canvasWidth / 2);
-    const y = hasBossBar ? 98 : 66;
+    const y = hasTopBar ? 98 : 66;
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, alpha);
     ctx.fillStyle = 'rgba(15, 19, 27, 0.94)';
     ctx.strokeStyle = toast.color;
     ctx.lineWidth = 2;
-    const boxW = 320;
+    const boxW = 360;
     const boxH = 44;
     ctx.fillRect(cx - boxW / 2, y, boxW, boxH);
     ctx.strokeRect(cx - boxW / 2, y, boxW, boxH);
@@ -869,7 +1315,7 @@ export class GameUI {
     ctx.fillText(toast.title, cx, y + 6);
 
     ctx.fillStyle = '#e2e8f0';
-    ctx.font = '12px system-ui, sans-serif';
+    ctx.font = '11.5px system-ui, sans-serif';
     ctx.fillText(toast.subtitle, cx, y + 24);
     ctx.restore();
   }
@@ -885,6 +1331,9 @@ export class GameUI {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = `upgrade-card${choice.isNew ? ' is-new' : ''}`;
+      if (choice.accentColor) {
+        card.style.borderColor = `${choice.accentColor}99`;
+      }
       card.addEventListener('click', () => onSelect(index));
 
       const hotkey = document.createElement('span');
@@ -919,7 +1368,7 @@ export class GameUI {
 
   private renderSkillPills(
     container: HTMLElement,
-    unlockedSkills: Array<{ id: SkillId; level: number; name: string }>
+    unlockedSkills: Array<{ id: SkillId; level: number; name: string; supports: SupportGemId[] }>
   ): void {
     container.innerHTML = '';
     for (const s of unlockedSkills) {
@@ -928,8 +1377,12 @@ export class GameUI {
       const img = document.createElement('img');
       img.src = this.sprites.skillIconUrls[s.id];
       img.alt = s.name;
+      const supText =
+        s.supports.length > 0
+          ? ` [${s.supports.map((id) => SUPPORT_GEM_DEFINITIONS[id].name).join(', ')}]`
+          : '';
       const text = document.createElement('span');
-      text.textContent = `${s.name} Niv.${s.level}`;
+      text.textContent = `${s.name} Niv.${s.level}${supText}`;
       pill.append(img, text);
       container.appendChild(pill);
     }
@@ -942,6 +1395,8 @@ export class GameUI {
     this.shopCloseBtn.addEventListener('click', () => this.callbacks.onCloseShop());
     this.resumeBtn.addEventListener('click', () => this.callbacks.onResume());
     this.pauseRestartBtn.addEventListener('click', () => this.callbacks.onRestart());
+    this.victoryContinueBtn.addEventListener('click', () => this.callbacks.onContinueEndless());
+    this.victoryRestartBtn.addEventListener('click', () => this.callbacks.onRestart());
     this.restartBtn.addEventListener('click', () => this.callbacks.onRestart());
 
     const emitSettings = (): void => {

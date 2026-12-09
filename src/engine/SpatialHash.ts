@@ -107,7 +107,7 @@ export class SpatialHash<T extends SpatialItem> {
   }
 
   private hashCoords(cx: number, cy: number): number {
-    // Coordonnées positives/négatives packées sans allocation de string
-    return ((cx + 32768) << 16) ^ (cy + 32768);
+    // Coordonnées positives/négatives packées sans allocation de string ni collision 16-bit
+    return (((cx + 32768) & 0xffff) << 16) | ((cy + 32768) & 0xffff);
   }
 }

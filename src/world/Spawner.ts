@@ -2,12 +2,17 @@ import type { EnemyArchetype, Vec2 } from '../engine/types';
 import { Enemy } from '../entities/Enemy';
 import type { AtlasMap, AtlasStructure } from './AtlasMap';
 
+export interface AtlasSpawnerModifiers {
+  densityMultiplier: number;
+  eliteFrequencyMultiplier: number;
+}
+
 export class Spawner {
   private spawnTimer = 0;
-  private eliteTimer = 28; // Premier Élite rapide à 28s, puis de plus en plus fréquent !
+  private eliteTimer = 28;
   private elapsed = 0;
 
-  private readonly maxEnemies = 200;
+  private readonly maxEnemies = 210;
 
   public reset(): void {
     this.spawnTimer = 0.2;
@@ -25,19 +30,62 @@ export class Spawner {
 
   public getDifficultyMultiplier(playerPos?: Vec2): number {
     const minutes = this.elapsed / 60;
-    // Scaling nettement plus soutenu : PV x2.2 à 1 min, x4.0 à 2 min, x6.4 à 3 min + bonus distance Atlas
-    const timeScale = 1 + minutes * 0.9 + minutes * minutes * 0.32;
+    const timeScale = 1 + minutes * 0.85 + minutes * minutes * 0.28;
     const distanceBonus = playerPos ? Math.min(1.5, (Math.hypot(playerPos.x, playerPos.y) / 3000) * 0.35) : 0;
     return timeScale + distanceBonus;
   }
 
   public spawnStructureBoss(structure: AtlasStructure, playerPos: Vec2): Enemy {
     const baseDiff = this.getDifficultyMultiplier(playerPos);
-    const tierScale = 1 + (structure.tier - 1) * 0.42;
+    const tierScale = 1 + (structure.tier - 1) * 0.38;
     return new Enemy(structure.x, structure.y, 'boss', baseDiff * tierScale, {
       name: structure.bossName,
       structureId: structure.id,
+      bossVariant: structure.bossVariant,
     });
+  }
+
+  public spawnEncounterWave(
+    world: AtlasMap,
+    center: Vec2,
+    radius: number,
+    count: number,
+    kind: 'breach' | 'ritual',
+    enemies: Enemy[]
+  ): void {
+    const diffMult = this.getDifficultyMultiplier(center);
+    for (let i = 0; i < count; i++) {
+      if (enemies.length >= this.maxEnemies + 35) break;
+      const angle = Math.random() * Math.PI * 2;
+      const dist = kind === 'breach' ? Math.max(120, radius * (0.72 + Math.random() * 0.28)) : radius * 0.82;
+      const pos = world.resolveObstacles(
+        {
+          x: center.x + Math.cos(angle) * dist,
+          y: center.y + Math.sin(angle) * dist,
+        },
+        16
+      );
+      const roll = Math.random();
+      const archetype: EnemyArchetype =
+        kind === 'breach'
+          ? roll < 0.5
+            ? 'bat'
+            : roll < 0.82
+              ? 'slime'
+              : 'cultist'
+          : roll < 0.45
+            ? 'slime'
+            : roll < 0.78
+              ? 'cultist'
+              : 'golem';
+
+      enemies.push(
+        new Enemy(pos.x, pos.y, archetype, diffMult * (kind === 'breach' ? 0.92 : 1.05), {
+          isBreachEnemy: kind === 'breach',
+          isRitualEnemy: kind === 'ritual',
+        })
+      );
+    }
   }
 
   public update(
@@ -45,6 +93,7 @@ export class Spawner {
     world: AtlasMap,
     playerPos: Vec2,
     enemies: Enemy[],
+    mods: AtlasSpawnerModifiers,
     onEliteSpawn?: (count: number) => void
   ): void {
     this.elapsed += dt;
@@ -54,9 +103,9 @@ export class Spawner {
     const diffMult = this.getDifficultyMultiplier(playerPos);
     const minutes = this.elapsed / 60;
 
-    // Plus d'Élites : intervalles raccourcis (34s -> 18s) et packs de 2 à 3 Élites passé 2 minutes !
     if (this.eliteTimer <= 0) {
-      this.eliteTimer = Math.max(18, 34 - minutes * 3.5);
+      const baseEliteInterval = Math.max(18, 34 - minutes * 3.5);
+      this.eliteTimer = baseEliteInterval / Math.max(1, mods.eliteFrequencyMultiplier);
       const eliteCount = minutes >= 4 ? 3 : minutes >= 1.75 ? 2 : 1;
       const anchor = world.getSpawnPositionAround(playerPos, 460, 560);
 
@@ -71,10 +120,10 @@ export class Spawner {
 
     if (this.spawnTimer > 0 || enemies.length >= this.maxEnemies) return;
 
-    const interval = Math.max(0.28, 1.05 - minutes * 0.16);
+    const interval = Math.max(0.24, (1.05 - minutes * 0.15) / Math.max(1, mods.densityMultiplier));
     this.spawnTimer = interval;
 
-    const packSize = Math.min(8, 2 + Math.floor(minutes * 1.25));
+    const packSize = Math.min(10, Math.round((2 + Math.floor(minutes * 1.25)) * mods.densityMultiplier));
     const archetype = this.pickArchetype(this.elapsed);
     const anchor = world.getSpawnPositionAround(playerPos, 450, 620);
 
@@ -89,14 +138,20 @@ export class Spawner {
 
   private pickArchetype(elapsed: number): EnemyArchetype {
     const roll = Math.random();
-    if (elapsed < 20) {
+    if (elapsed < 18) {
       return 'slime';
     }
-    if (elapsed < 50) {
-      return roll < 0.6 ? 'slime' : 'bat';
+    if (elapsed < 42) {
+      return roll < 0.58 ? 'slime' : 'bat';
     }
-    if (roll < 0.4) return 'slime';
-    if (roll < 0.72) return 'bat';
+    if (elapsed < 75) {
+      if (roll < 0.42) return 'slime';
+      if (roll < 0.72) return 'bat';
+      return 'cultist';
+    }
+    if (roll < 0.34) return 'slime';
+    if (roll < 0.6) return 'bat';
+    if (roll < 0.8) return 'cultist';
     return 'golem';
   }
 }

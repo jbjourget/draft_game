@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Corgi Atlas Survivor</title>
+    <title>Exile Atlas Survivor — Path of Exile 2</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -20,26 +20,40 @@
         Ouvrir le Marchand du Chaos (E)
       </button>
 
-      <!-- Modal Choix du Sort de Départ -->
-      <div id="starter-overlay" class="overlay" role="dialog" aria-modal="true">
-        <div class="modal modal-wide">
-          <div class="modal-badge">EXPÉDITION DE L'ATLAS</div>
-          <h1>Choisissez votre sort de départ</h1>
+      <!-- Modal Choix de la Classe PoE 2 -->
+      <div id="class-overlay" class="overlay" role="dialog" aria-modal="true">
+        <div class="modal modal-classes">
+          <div class="modal-badge">EXPÉDITION DE L'ATLAS — PATH OF EXILE 2</div>
+          <h1>Choisissez votre Exilé</h1>
           <p class="modal-subtitle">
-            Vous pourrez débloquer jusqu'à <strong>3 sorts actifs simultanés</strong> durant la run.
-            Touches <strong>1 / 2 / 3</strong> ou clic.
+            Chaque classe débute avec son sort signature et un bonus passif. Limite de
+            <strong>3 sorts actifs</strong> (+2 Gemmes de Support chacun) et <strong>1 Réserve d'Esprit</strong>.
+            Touches <strong>1–5</strong> ou clic.
           </p>
-          <div id="starter-cards" class="cards-grid"></div>
+          <div id="records-banner" class="records-banner hidden"></div>
+          <div id="class-cards" class="classes-grid"></div>
         </div>
       </div>
 
-      <!-- Modal Level-Up -->
+      <!-- Modal Level-Up / Faveur de Rituel -->
       <div id="levelup-overlay" class="overlay hidden" role="dialog" aria-modal="true">
         <div class="modal modal-wide">
-          <div class="modal-badge">NIVEAU SUPÉRIEUR !</div>
+          <div id="levelup-badge" class="modal-badge">NIVEAU SUPÉRIEUR !</div>
           <h1 id="levelup-title">Niveau 2 atteint</h1>
           <p class="modal-subtitle">Choisissez une amélioration (touches 1, 2, 3)</p>
           <div id="levelup-cards" class="cards-grid"></div>
+        </div>
+      </div>
+
+      <!-- Modal Tablette Précurseur (Activation de Tour) -->
+      <div id="tablet-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+        <div class="modal modal-wide modal-tablet">
+          <div class="modal-badge badge-tower">TOUR PRÉCURSEUR ACTIVÉE</div>
+          <h1>Insérez une Tablette Précurseur</h1>
+          <p class="modal-subtitle">
+            Le brouillard de l'Atlas se dissipe autour de la Tour. Choisissez un modificateur permanent (1, 2, 3) :
+          </p>
+          <div id="tablet-cards" class="cards-grid"></div>
         </div>
       </div>
 
@@ -55,10 +69,10 @@
           <div id="shop-items" class="shop-grid"></div>
           <div class="modal-actions">
             <button id="shop-reroll-btn" class="btn btn-chaos" type="button">
-              Relancer le stock (1 Orbe de Chaos)
+              Relancer le stock — 1 Orbe (R)
             </button>
             <button id="shop-close-btn" class="btn btn-primary" type="button">
-              Continuer l'exploration
+              Continuer l'exploration (E)
             </button>
           </div>
         </div>
@@ -70,9 +84,9 @@
           <h1>Jeu en pause</h1>
           <div class="pause-layout">
             <section class="panel-box">
-              <h2>Statistiques du Corgi</h2>
+              <h2>Statistiques de l'Exilé</h2>
               <div id="pause-stats" class="stats-list"></div>
-              <h2 class="section-spacer">Sorts actifs (max 3)</h2>
+              <h2 class="section-spacer">Sorts & Supports (max 3)</h2>
               <div id="pause-skills" class="skills-summary"></div>
             </section>
 
@@ -113,8 +127,8 @@
                 </label>
               </div>
               <p class="controls-hint">
-                Déplacement : <strong>ZQSD / WASD / Flèches</strong><br />
-                Pause : <strong>Échap</strong> ou <strong>P</strong> • Marchand : <strong>E</strong> • Cartes : <strong>1 / 2 / 3</strong>
+                Déplacement : <strong>ZQSD / WASD / Flèches</strong> • Roulade : <strong>Espace</strong><br />
+                Flacon de Vie : <strong>F</strong> ou <strong>1</strong> • Marchand : <strong>E</strong> • Pause : <strong>Échap / P</strong>
               </p>
             </section>
           </div>
@@ -126,15 +140,36 @@
         </div>
       </div>
 
+      <!-- Modal Victoire (Burning Monolith vaincu) -->
+      <div id="victory-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+        <div class="modal modal-victory">
+          <div class="modal-badge badge-victory">BURNING MONOLITH CONQUIS !</div>
+          <h1>Arbiter of Ash vaincu !</h1>
+          <p class="modal-subtitle">
+            Vous avez réuni les 3 Crisis Fragments et triomphé de l'épreuve ultime de l'Atlas.
+          </p>
+          <div id="victory-stats" class="gameover-grid"></div>
+          <div id="victory-build" class="skills-summary centered"></div>
+          <div class="modal-actions">
+            <button id="victory-continue-btn" class="btn btn-chaos" type="button">
+              Continuer en mode infini
+            </button>
+            <button id="victory-restart-btn" class="btn btn-primary" type="button">
+              Nouvelle Expédition
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- Modal Game Over -->
       <div id="gameover-overlay" class="overlay hidden" role="dialog" aria-modal="true">
         <div class="modal modal-gameover">
           <div class="modal-badge badge-danger">DÉFAITE</div>
-          <h1>Le Corgi est tombé !</h1>
+          <h1 id="gameover-title">L'Exilé est tombé !</h1>
           <div id="gameover-stats" class="gameover-grid"></div>
           <div id="gameover-build" class="skills-summary centered"></div>
           <div class="modal-actions">
-            <button id="restart-btn" class="btn btn-primary" type="button">Recommencer</button>
+            <button id="restart-btn" class="btn btn-primary" type="button">Nouvelle Expédition</button>
           </div>
         </div>
       </div>

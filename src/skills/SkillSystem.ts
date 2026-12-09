@@ -2,11 +2,12 @@ import type { SoundEngine } from '../engine/Audio';
 import type { EffectsSystem } from '../engine/Effects';
 import type { SpatialHash } from '../engine/SpatialHash';
 import {
+  MAX_SUPPORTS_PER_SKILL,
   MAX_UNLOCKED_SKILLS,
-  STARTER_SKILL_IDS,
   type GameSettings,
   type ShopItem,
   type SkillId,
+  type SupportGemId,
   type UpgradeChoice,
   type Vec2,
 } from '../engine/types';
@@ -14,13 +15,22 @@ import type { Enemy } from '../entities/Enemy';
 import type { Player } from '../entities/Player';
 import { Projectile } from '../entities/Projectile';
 import type { SpriteBank } from '../graphics/Sprites';
-import { ALL_SKILL_IDS, MAX_SKILL_LEVEL, SKILL_DEFINITIONS } from './SkillData';
+import {
+  ALL_SKILL_IDS,
+  ALL_SPIRIT_IDS,
+  ALL_SUPPORT_IDS,
+  MAX_SKILL_LEVEL,
+  SKILL_DEFINITIONS,
+  SPIRIT_BUFF_DEFINITIONS,
+  SUPPORT_GEM_DEFINITIONS,
+} from './SkillData';
 
 interface PendingArrowVolley {
   x: number;
   y: number;
   radius: number;
   damage: number;
+  ailmentMult: number;
   delay: number;
 }
 
@@ -30,6 +40,7 @@ export interface SkillHudSlot {
   level: number;
   cooldownRatio: number;
   active: boolean;
+  supports: SupportGemId[];
 }
 
 export interface SkillExecutionContext {
@@ -51,13 +62,26 @@ export interface SkillExecutionContext {
   ) => void;
 }
 
+interface SkillComputedMods {
+  dmgMult: number;
+  aoeMult: number;
+  speedMult: number;
+  extraProjectiles: number;
+  canFork: boolean;
+  extraChains: number;
+  ailmentMult: number;
+}
+
 export class SkillSystem {
   private readonly levels = new Map<SkillId, number>();
   private readonly cooldowns = new Map<SkillId, number>();
   private readonly maxCooldowns = new Map<SkillId, number>();
+  private readonly supports = new Map<SkillId, SupportGemId[]>();
 
   private cycloneActiveTimer = 0;
   private cycloneTickTimer = 0;
+  private blasphemyTickTimer = 0;
+  private heraldThunderTimer = 0;
   private pendingVolleys: PendingArrowVolley[] = [];
   private readonly scratchEnemies: Enemy[] = [];
 
@@ -69,8 +93,11 @@ export class SkillSystem {
     this.levels.clear();
     this.cooldowns.clear();
     this.maxCooldowns.clear();
+    this.supports.clear();
     this.cycloneActiveTimer = 0;
     this.cycloneTickTimer = 0;
+    this.blasphemyTickTimer = 0;
+    this.heraldThunderTimer = 0;
     this.pendingVolleys = [];
   }
 
@@ -83,6 +110,28 @@ export class SkillSystem {
     return this.levels.get(id) ?? 0;
   }
 
+  public getSupportsForSkill(id: SkillId): SupportGemId[] {
+    return this.supports.get(id) ?? [];
+  }
+
+  public canAttachSupport(skillId: SkillId, supportId: SupportGemId): boolean {
+    if (this.getSkillLevel(skillId) <= 0) return false;
+    const list = this.supports.get(skillId) ?? [];
+    if (list.length >= MAX_SUPPORTS_PER_SKILL || list.includes(supportId)) return false;
+
+    const skillTags = SKILL_DEFINITIONS[skillId].tags;
+    const reqTags = SUPPORT_GEM_DEFINITIONS[supportId].requiredTags;
+    return reqTags.some((t) => skillTags.includes(t));
+  }
+
+  public attachSupportGem(skillId: SkillId, supportId: SupportGemId): boolean {
+    if (!this.canAttachSupport(skillId, supportId)) return false;
+    const list = this.supports.get(skillId) ?? [];
+    list.push(supportId);
+    this.supports.set(skillId, list);
+    return true;
+  }
+
   public getUnlockedCount(): number {
     let count = 0;
     for (const lv of this.levels.values()) {
@@ -91,12 +140,22 @@ export class SkillSystem {
     return count;
   }
 
-  public getUnlockedSkills(): Array<{ id: SkillId; level: number; name: string }> {
-    const list: Array<{ id: SkillId; level: number; name: string }> = [];
+  public getUnlockedSkills(): Array<{
+    id: SkillId;
+    level: number;
+    name: string;
+    supports: SupportGemId[];
+  }> {
+    const list: Array<{ id: SkillId; level: number; name: string; supports: SupportGemId[] }> = [];
     for (const id of ALL_SKILL_IDS) {
       const level = this.getSkillLevel(id);
       if (level > 0) {
-        list.push({ id, level, name: SKILL_DEFINITIONS[id].name });
+        list.push({
+          id,
+          level,
+          name: SKILL_DEFINITIONS[id].name,
+          supports: [...this.getSupportsForSkill(id)],
+        });
       }
     }
     return list;
@@ -107,6 +166,9 @@ export class SkillSystem {
     if (current === 0 && this.getUnlockedCount() >= MAX_UNLOCKED_SKILLS) {
       return 0;
     }
+    if (current >= MAX_SKILL_LEVEL) {
+      return current;
+    }
     const next = Math.min(MAX_SKILL_LEVEL, current + 1);
     this.levels.set(id, next);
     if (current === 0) {
@@ -116,31 +178,13 @@ export class SkillSystem {
     return next;
   }
 
-  public generateStarterChoices(sprites: SpriteBank): UpgradeChoice[] {
-    return STARTER_SKILL_IDS.map((id) => {
-      const def = SKILL_DEFINITIONS[id];
-      return {
-        id: `starter_${id}`,
-        kind: 'skill',
-        skillId: id,
-        title: def.name,
-        description: def.shortDesc,
-        effectText: def.levelNotes[0],
-        badgeText: 'DÉPART',
-        isNew: true,
-        iconDataUrl: sprites.skillIconUrls[id],
-      };
-    });
-  }
-
-  public generateLevelUpChoices(sprites: SpriteBank): UpgradeChoice[] {
-    const candidates: UpgradeChoice[] = [];
+  public generateLevelUpChoices(sprites: SpriteBank, player: Player): UpgradeChoice[] {
+    const skillCandidates: UpgradeChoice[] = [];
     const atSkillCap = this.getUnlockedCount() >= MAX_UNLOCKED_SKILLS;
 
     for (const id of ALL_SKILL_IDS) {
       const level = this.getSkillLevel(id);
       if (level >= MAX_SKILL_LEVEL) continue;
-      // Limite stricte de 3 sorts débloqués simultanément
       if (level === 0 && atSkillCap) continue;
 
       const def = SKILL_DEFINITIONS[id];
@@ -148,69 +192,56 @@ export class SkillSystem {
       const isNew = level === 0;
       const note = def.levelNotes[nextLevel - 1] ?? def.levelNotes[4];
 
-      candidates.push({
+      skillCandidates.push({
         id: `skill_${id}`,
         kind: 'skill',
         skillId: id,
         title: def.name,
         description: def.shortDesc,
         effectText: note,
-        badgeText: isNew ? `NOUVEAU (${this.getUnlockedCount() + 1}/${MAX_UNLOCKED_SKILLS})` : `Niv. ${level} → ${nextLevel}`,
+        badgeText: isNew
+          ? `NOUVEAU (${this.getUnlockedCount() + 1}/${MAX_UNLOCKED_SKILLS})`
+          : `Niv. ${level} → ${nextLevel}`,
         isNew,
+        accentColor: def.accentColor,
         iconDataUrl: sprites.skillIconUrls[id],
       });
     }
 
-    this.shuffleInPlace(candidates);
-    const picked = candidates.slice(0, 3);
+    const supportCandidates = this.buildSupportCandidates(sprites);
+    const spiritCandidates = this.buildSpiritCandidates(sprites, player);
 
-    const fallbackStats: UpgradeChoice[] = [
-      {
-        id: 'stat_damage',
-        kind: 'stat',
-        statType: 'damage',
-        title: 'Maîtrise de Fureur',
-        description: 'Renforce la puissance brute de vos 3 sorts.',
-        effectText: '+18% Dégâts globaux',
-        badgeText: 'PASSIF',
-        isNew: false,
-        iconDataUrl: sprites.statIconUrls.damage,
-      },
-      {
-        id: 'stat_attack_speed',
-        kind: 'stat',
-        statType: 'attack_speed',
-        title: 'Maîtrise de Célérité',
-        description: 'Accélère la cadence et la récupération de tous vos sorts.',
-        effectText: "+14% Vitesse d'attaque",
-        badgeText: 'PASSIF',
-        isNew: false,
-        iconDataUrl: sprites.statIconUrls.attack_speed,
-      },
-      {
-        id: 'stat_move_speed',
-        kind: 'stat',
-        statType: 'move_speed',
-        title: 'Foulée du Corgi',
-        description: "Augmente votre agilité pour esquiver les boss de l'Atlas.",
-        effectText: '+12% Vitesse de déplacement',
-        badgeText: 'PASSIF',
-        isNew: false,
-        iconDataUrl: sprites.statIconUrls.move_speed,
-      },
-      {
-        id: 'stat_max_hp',
-        kind: 'stat',
-        statType: 'max_hp',
-        title: "Vitalité de l'Atlas",
-        description: 'Augmente vos PV maximum et vous soigne immédiatement.',
-        effectText: '+25 PV Max & Soin +35 PV',
-        badgeText: 'PASSIF',
-        isNew: false,
-        iconDataUrl: sprites.statIconUrls.max_hp,
-      },
-    ];
+    this.shuffleInPlace(skillCandidates);
+    this.shuffleInPlace(supportCandidates);
+    this.shuffleInPlace(spiritCandidates);
 
+    const picked: UpgradeChoice[] = [];
+
+    // Proposer au moins 1 gemme de support dès qu'un emplacement est libre
+    if (supportCandidates.length > 0 && (player.level >= 2 || atSkillCap)) {
+      const sup = supportCandidates.shift();
+      if (sup) picked.push(sup);
+    }
+
+    // Proposer un Spirit Buff si l'Exilé n'en a pas encore à partir du niveau 3
+    if (!player.spiritBuff && player.level >= 3 && spiritCandidates.length > 0 && Math.random() < 0.65) {
+      const sp = spiritCandidates.shift();
+      if (sp) picked.push(sp);
+    }
+
+    // Compléter avec les sorts actifs
+    for (const sc of skillCandidates) {
+      if (picked.length >= 3) break;
+      picked.push(sc);
+    }
+
+    // Puis d'autres gemmes de support si encore de la place
+    for (const sup of supportCandidates) {
+      if (picked.length >= 3) break;
+      picked.push(sup);
+    }
+
+    const fallbackStats = this.buildStatFallbackChoices(sprites);
     this.shuffleInPlace(fallbackStats);
     for (const statChoice of fallbackStats) {
       if (picked.length >= 3) break;
@@ -220,7 +251,28 @@ export class SkillSystem {
     return picked;
   }
 
-  public generateShopStock(sprites: SpriteBank, structureTier: number): ShopItem[] {
+  public generateRitualRewards(sprites: SpriteBank, player: Player): UpgradeChoice[] {
+    const picked: UpgradeChoice[] = [];
+
+    const supportCandidates = this.buildSupportCandidates(sprites);
+    this.shuffleInPlace(supportCandidates);
+    if (supportCandidates[0]) picked.push(supportCandidates[0]);
+
+    const spiritCandidates = this.buildSpiritCandidates(sprites, player);
+    this.shuffleInPlace(spiritCandidates);
+    if (spiritCandidates[0]) picked.push(spiritCandidates[0]);
+
+    const stats = this.buildStatFallbackChoices(sprites);
+    this.shuffleInPlace(stats);
+    for (const st of stats) {
+      if (picked.length >= 3) break;
+      picked.push(st);
+    }
+
+    return picked.slice(0, 3);
+  }
+
+  public generateShopStock(sprites: SpriteBank, structureTier: number, player: Player): ShopItem[] {
     const costScale = Math.max(0, structureTier - 1);
     const pool: ShopItem[] = [
       {
@@ -247,7 +299,7 @@ export class SkillSystem {
         id: 'shop_boots',
         kind: 'relic_speed',
         title: 'Bottes de Hâte',
-        description: 'Accroît durablement la vitesse de course du Corgi.',
+        description: "Accroît durablement la vitesse de course de l'Exilé.",
         effectText: '+10% Vitesse de déplacement',
         cost: 2,
         iconDataUrl: sprites.statIconUrls.move_speed,
@@ -267,15 +319,15 @@ export class SkillSystem {
         id: 'shop_flask',
         kind: 'heal_max_hp',
         title: 'Flacon de Vie Divin',
-        description: 'Restaure toute votre vie et renforce votre jauge.',
-        effectText: '+30 PV Max & Soin complet',
+        description: 'Restaure toute votre vie, remplit vos fioles et renforce vos PV max.',
+        effectText: '+30 PV Max • Soin & Fioles pleines',
         cost: 1 + costScale,
         iconDataUrl: sprites.statIconUrls.max_hp,
         purchased: false,
       },
     ];
 
-    // Ajouter une offre "+1 Niveau" sur un sort débloqué non-maxé s'il en existe
+    // Offre "+1 Niveau" uniquement pour les sorts non-maxés
     const upgradeable = this.getUnlockedSkills().filter((s) => s.level < MAX_SKILL_LEVEL);
     if (upgradeable.length > 0) {
       const target = upgradeable[Math.floor(Math.random() * upgradeable.length)];
@@ -289,6 +341,46 @@ export class SkillSystem {
           effectText: `Niv. ${target.level} → ${target.level + 1}`,
           cost: 3 + costScale,
           iconDataUrl: sprites.skillIconUrls[target.id],
+          purchased: false,
+        });
+      }
+    }
+
+    // Offre Gemme de Support compatible
+    const supportChoices = this.buildSupportCandidates(sprites);
+    if (supportChoices.length > 0) {
+      const sup = supportChoices[Math.floor(Math.random() * supportChoices.length)];
+      if (sup && sup.skillId && sup.supportGemId) {
+        pool.push({
+          id: `shop_sup_${sup.skillId}_${sup.supportGemId}`,
+          kind: 'support_gem',
+          skillId: sup.skillId,
+          supportGemId: sup.supportGemId,
+          title: sup.title,
+          description: sup.description,
+          effectText: sup.effectText,
+          cost: 2 + costScale,
+          iconDataUrl: sprites.supportIconUrl,
+          purchased: false,
+        });
+      }
+    }
+
+    // Offre Spirit Buff si disponible
+    const spirits = ALL_SPIRIT_IDS.filter((id) => id !== player.spiritBuff);
+    if (spirits.length > 0) {
+      const chosenSpirit = spirits[Math.floor(Math.random() * spirits.length)];
+      if (chosenSpirit) {
+        const def = SPIRIT_BUFF_DEFINITIONS[chosenSpirit];
+        pool.push({
+          id: `shop_spirit_${chosenSpirit}`,
+          kind: 'spirit_buff',
+          spiritBuffId: chosenSpirit,
+          title: `Esprit : ${def.name}`,
+          description: def.description,
+          effectText: def.effectText,
+          cost: 3 + costScale,
+          iconDataUrl: sprites.spiritIconUrl,
           purchased: false,
         });
       }
@@ -311,6 +403,7 @@ export class SkillSystem {
         level,
         cooldownRatio: Math.min(1, cd / maxCd),
         active: id === 'cyclone' && this.cycloneActiveTimer > 0,
+        supports: [...this.getSupportsForSkill(id)],
       });
     }
     return slots;
@@ -319,20 +412,26 @@ export class SkillSystem {
   public update(dt: number, ctx: SkillExecutionContext): void {
     const atkMult = ctx.player.getAttackSpeedMultiplier();
     const dmgMult = ctx.player.getDamageMultiplier();
+    const aoeBase = ctx.player.getAoeMultiplier();
 
+    // 1. Spirit Buffs actifs (Blasphemy / Herald of Thunder)
+    this.updateSpiritBuffs(dt, atkMult, dmgMult, ctx);
+
+    // 2. Cyclone canalisé
     const cycloneLv = this.getSkillLevel('cyclone');
     if (this.cycloneActiveTimer > 0 && cycloneLv > 0) {
+      const mods = this.getSkillModifiers('cyclone', aoeBase);
       this.cycloneActiveTimer -= dt;
       this.cycloneTickTimer -= dt;
 
-      const radius = 82 + (cycloneLv - 1) * 18;
+      const radius = (82 + (cycloneLv - 1) * 18) * mods.aoeMult;
       ctx.player.isCycloning = true;
       ctx.player.cycloneRadius = radius;
 
       if (this.cycloneTickTimer <= 0) {
-        const tickInterval = Math.max(0.14, 0.24 / Math.sqrt(atkMult));
+        const tickInterval = Math.max(0.12, 0.24 / Math.sqrt(atkMult * mods.speedMult));
         this.cycloneTickTimer = tickInterval;
-        const tickDmg = (15 + (cycloneLv - 1) * 6.5) * dmgMult;
+        const tickDmg = (15 + (cycloneLv - 1) * 6.5) * dmgMult * mods.dmgMult;
 
         const targets = ctx.enemyHash.queryRadiusInto(
           ctx.player.x,
@@ -346,7 +445,7 @@ export class SkillSystem {
           const dx = enemy.x - ctx.player.x;
           const dy = enemy.y - ctx.player.y;
           const dist = Math.hypot(dx, dy) || 1;
-          ctx.damageEnemy(enemy, tickDmg, '#cbd5e1', (dx / dist) * 80, (dy / dist) * 80);
+          ctx.damageEnemy(enemy, tickDmg, '#cbd5e1', (dx / dist) * 84, (dy / dist) * 84);
         }
       }
 
@@ -359,6 +458,7 @@ export class SkillSystem {
       ctx.player.cycloneRadius = 0;
     }
 
+    // 3. Salves de Rain of Arrows en attente
     for (let i = this.pendingVolleys.length - 1; i >= 0; i--) {
       const volley = this.pendingVolleys[i];
       if (!volley) continue;
@@ -369,6 +469,7 @@ export class SkillSystem {
       }
     }
 
+    // 4. Boucle sur les 3 sorts actifs max
     for (const id of ALL_SKILL_IDS) {
       const level = this.getSkillLevel(id);
       if (level <= 0) continue;
@@ -381,29 +482,31 @@ export class SkillSystem {
         continue;
       }
 
+      const mods = this.getSkillModifiers(id, aoeBase);
+      const effectiveSpeed = atkMult * mods.speedMult;
       let fired = false;
       let nextCd = SKILL_DEFINITIONS[id].baseCooldown;
 
       if (id === 'fireball') {
-        fired = this.castFireball(level, dmgMult, ctx);
+        fired = this.castFireball(level, dmgMult, mods, ctx);
         const levelCd = [0.76, 0.72, 0.68, 0.56, 0.48][level - 1] ?? 0.48;
-        nextCd = levelCd / atkMult;
+        nextCd = levelCd / effectiveSpeed;
       } else if (id === 'cyclone') {
         fired = this.castCyclone(level, ctx);
         const levelCd = [4.4, 3.9, 3.1, 2.4, 1.4][level - 1] ?? 1.4;
-        nextCd = Math.max(0.6, levelCd / atkMult);
+        nextCd = Math.max(0.55, levelCd / effectiveSpeed);
       } else if (id === 'rain_of_arrows') {
-        fired = this.castRainOfArrows(level, dmgMult, ctx);
+        fired = this.castRainOfArrows(level, dmgMult, mods, ctx);
         const levelCd = [2.8, 2.6, 2.45, 2.05, 1.8][level - 1] ?? 1.8;
-        nextCd = levelCd / atkMult;
+        nextCd = levelCd / effectiveSpeed;
       } else if (id === 'contagion') {
-        fired = this.castContagion(level, dmgMult, ctx);
+        fired = this.castContagion(level, dmgMult, mods, ctx);
         const levelCd = [2.3, 2.1, 1.95, 1.75, 1.55][level - 1] ?? 1.55;
-        nextCd = levelCd / atkMult;
+        nextCd = levelCd / effectiveSpeed;
       } else if (id === 'arc') {
-        fired = this.castArc(level, dmgMult, ctx);
+        fired = this.castArc(level, dmgMult, mods, ctx);
         const levelCd = [1.55, 1.45, 1.25, 1.15, 0.95][level - 1] ?? 0.95;
-        nextCd = levelCd / atkMult;
+        nextCd = levelCd / effectiveSpeed;
       }
 
       if (fired) {
@@ -411,6 +514,40 @@ export class SkillSystem {
         this.maxCooldowns.set(id, nextCd);
       } else {
         this.cooldowns.set(id, 0.18);
+      }
+    }
+  }
+
+  public handleEnemyKilled(deadEnemy: Enemy, ctx: SkillExecutionContext): void {
+    // 1. Propagation de Contagion (+ propage Ignite si présent : combo Feu/Chaos PoE 2 !)
+    if (deadEnemy.contagion && deadEnemy.contagion.remaining > 0) {
+      this.handleContagionSpread(deadEnemy, ctx);
+    }
+
+    // 2. Spirit Buff : Herald of Ash (explosion de feu à la mort)
+    if (ctx.player.spiritBuff === 'herald_of_ash') {
+      const dmgMult = ctx.player.getDamageMultiplier();
+      const radius = 92 * ctx.player.getAoeMultiplier();
+      const explosionDmg = Math.min(deadEnemy.maxHp * 0.45, 42 * dmgMult) + 14 * dmgMult;
+
+      ctx.effects.spawnRing(
+        deadEnemy.x,
+        deadEnemy.y,
+        12,
+        radius,
+        '#f97316',
+        0.28,
+        'rgba(249, 115, 22, 0.18)',
+        true
+      );
+      ctx.effects.spawnBurst(deadEnemy.x, deadEnemy.y, '#fb923c', 9, 45, 150, 4, 0.3, true);
+
+      const nearby = ctx.enemyHash.queryRadius(deadEnemy.x, deadEnemy.y, radius);
+      for (let i = 0; i < nearby.length; i++) {
+        const target = nearby[i];
+        if (!target || target === deadEnemy || !target.alive) continue;
+        target.applyIgnite(explosionDmg * 0.35, 2.8);
+        ctx.damageEnemy(target, explosionDmg, '#fb923c');
       }
     }
   }
@@ -426,22 +563,117 @@ export class SkillSystem {
       c.spreadRadius,
       '#d05ce3',
       0.34,
-      'rgba(174, 62, 201, 0.16)'
+      'rgba(174, 62, 201, 0.16)',
+      true
     );
-    ctx.effects.spawnBurst(deadEnemy.x, deadEnemy.y, '#e599f7', 10, 45, 150, 4, 0.38);
+    ctx.effects.spawnBurst(deadEnemy.x, deadEnemy.y, '#e599f7', 10, 45, 150, 4, 0.38, true);
 
+    const spreadIgnite = deadEnemy.igniteTimer > 0 && deadEnemy.igniteDps > 0;
     const nearby = ctx.enemyHash.queryRadius(deadEnemy.x, deadEnemy.y, c.spreadRadius);
     for (let i = 0; i < nearby.length; i++) {
       const target = nearby[i];
       if (!target || target === deadEnemy || !target.alive) continue;
       target.applyContagion(c.dps, c.duration, c.spreadRadius, c.spreadBurst);
+      if (spreadIgnite) {
+        target.applyIgnite(deadEnemy.igniteDps, 2.8);
+      }
       if (c.spreadBurst > 0) {
         ctx.damageEnemy(target, c.spreadBurst, '#e599f7');
       }
     }
   }
 
-  private castFireball(level: number, dmgMult: number, ctx: SkillExecutionContext): boolean {
+  private updateSpiritBuffs(
+    dt: number,
+    atkMult: number,
+    dmgMult: number,
+    ctx: SkillExecutionContext
+  ): void {
+    const spirit = ctx.player.spiritBuff;
+    if (!spirit) return;
+
+    if (spirit === 'blasphemy') {
+      this.blasphemyTickTimer -= dt;
+      if (this.blasphemyTickTimer <= 0) {
+        this.blasphemyTickTimer = 0.2;
+        const targets = ctx.enemyHash.queryRadiusInto(
+          ctx.player.x,
+          ctx.player.y,
+          155,
+          this.scratchEnemies
+        );
+        for (let i = 0; i < targets.length; i++) {
+          const e = targets[i];
+          if (e && e.alive) {
+            e.applyCurse(0.45);
+          }
+        }
+      }
+    } else if (spirit === 'herald_of_thunder') {
+      this.heraldThunderTimer -= dt;
+      if (this.heraldThunderTimer <= 0) {
+        const target = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 380);
+        if (target) {
+          this.heraldThunderTimer = Math.max(0.45, 1.35 / atkMult);
+          const boltDmg = 40 * dmgMult;
+          target.applyShock(3.2, 0.22);
+          ctx.damageEnemy(target, boltDmg, '#7dd3fc', 0, 0, true);
+          ctx.effects.spawnLightningChain(
+            [
+              { x: target.x + (Math.random() * 24 - 12), y: target.y - 180 },
+              { x: target.x, y: target.y - 8 },
+            ],
+            '#38bdf8'
+          );
+          ctx.effects.spawnBurst(target.x, target.y, '#7dd3fc', 6, 40, 120, 3, 0.24, true);
+          ctx.audio.playArc(ctx.settings);
+        } else {
+          this.heraldThunderTimer = 0.25;
+        }
+      }
+    }
+  }
+
+  private getSkillModifiers(id: SkillId, playerAoeMult: number): SkillComputedMods {
+    const list = this.getSupportsForSkill(id);
+    let dmgMult = 1;
+    let aoeMult = playerAoeMult;
+    let speedMult = 1;
+    let extraProjectiles = 0;
+    let canFork = false;
+    let extraChains = 0;
+    let ailmentMult = 1;
+
+    for (const sup of list) {
+      if (sup === 'scattershot') {
+        extraProjectiles += 2;
+        dmgMult *= 0.85;
+      } else if (sup === 'fork') {
+        canFork = true;
+      } else if (sup === 'chain_support') {
+        extraChains += 2;
+      } else if (sup === 'concentrated_effect') {
+        aoeMult *= 0.75;
+        dmgMult *= 1.35;
+      } else if (sup === 'magnified_effect') {
+        aoeMult *= 1.35;
+        dmgMult *= 1.1;
+      } else if (sup === 'arcane_tempo') {
+        speedMult *= 1.25;
+      } else if (sup === 'unbound_ailments') {
+        ailmentMult *= 1.4;
+      }
+    }
+
+    return { dmgMult, aoeMult, speedMult, extraProjectiles, canFork, extraChains, ailmentMult };
+  }
+
+  private castFireball(
+    level: number,
+    dmgMult: number,
+    mods: SkillComputedMods,
+    ctx: SkillExecutionContext
+  ): boolean {
     let targetAngle = Math.atan2(ctx.aimWorld.y - ctx.player.y, ctx.aimWorld.x - ctx.player.x);
 
     if (ctx.settings.aimMode === 'auto') {
@@ -450,10 +682,11 @@ export class SkillSystem {
       targetAngle = Math.atan2(nearest.y - ctx.player.y, nearest.x - ctx.player.x);
     }
 
-    const count = [1, 2, 3, 4, 5][level - 1] ?? 5;
-    const baseDmg = [26, 33, 38, 49, 62][level - 1] ?? 62;
-    const splash = [40, 46, 58, 66, 80][level - 1] ?? 80;
-    const spreadStep = 0.16;
+    const baseCount = [1, 2, 3, 4, 5][level - 1] ?? 5;
+    const count = baseCount + mods.extraProjectiles;
+    const baseDmg = ([26, 33, 38, 49, 62][level - 1] ?? 62) * dmgMult * mods.dmgMult;
+    const splash = ([40, 46, 58, 66, 80][level - 1] ?? 80) * mods.aoeMult;
+    const spreadStep = count > 5 ? 0.12 : 0.16;
 
     for (let i = 0; i < count; i++) {
       const offset = (i - (count - 1) / 2) * spreadStep;
@@ -463,9 +696,14 @@ export class SkillSystem {
           ctx.player.x + Math.cos(angle) * 20,
           ctx.player.y - 6 + Math.sin(angle) * 20,
           angle,
-          500,
-          baseDmg * dmgMult,
-          splash
+          510,
+          baseDmg,
+          splash,
+          {
+            canFork: mods.canFork,
+            remainingChains: mods.extraChains > 0 ? 1 : 0,
+            ailmentMult: mods.ailmentMult,
+          }
         )
       );
     }
@@ -482,13 +720,19 @@ export class SkillSystem {
     return true;
   }
 
-  private castRainOfArrows(level: number, dmgMult: number, ctx: SkillExecutionContext): boolean {
-    const nearest = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 520);
+  private castRainOfArrows(
+    level: number,
+    dmgMult: number,
+    mods: SkillComputedMods,
+    ctx: SkillExecutionContext
+  ): boolean {
+    const nearest = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 540);
     if (!nearest) return false;
 
-    const radius = [78, 96, 100, 120, 138][level - 1] ?? 138;
-    const volleys = [1, 1, 2, 2, 3][level - 1] ?? 3;
-    const damage = ([42, 54, 60, 74, 92][level - 1] ?? 92) * dmgMult;
+    const radius = ([78, 96, 100, 120, 138][level - 1] ?? 138) * mods.aoeMult;
+    const baseVolleys = [1, 1, 2, 2, 3][level - 1] ?? 3;
+    const volleys = baseVolleys + (mods.extraProjectiles > 0 ? 1 : 0);
+    const damage = ([42, 54, 60, 74, 92][level - 1] ?? 92) * dmgMult * mods.dmgMult;
 
     for (let v = 0; v < volleys; v++) {
       const jitterX = v === 0 ? 0 : (Math.random() * 2 - 1) * 65;
@@ -496,7 +740,15 @@ export class SkillSystem {
       const tx = nearest.x + jitterX;
       const ty = nearest.y + jitterY;
 
-      ctx.effects.spawnRing(tx, ty, radius * 0.9, radius, '#38d9a9', 0.35 + v * 0.22, 'rgba(56, 217, 169, 0.12)');
+      ctx.effects.spawnRing(
+        tx,
+        ty,
+        radius * 0.9,
+        radius,
+        '#38d9a9',
+        0.35 + v * 0.22,
+        'rgba(56, 217, 169, 0.12)'
+      );
       ctx.effects.spawnArrowVolley(tx, ty, radius, 12 + level * 2);
 
       this.pendingVolleys.push({
@@ -504,6 +756,7 @@ export class SkillSystem {
         y: ty,
         radius,
         damage,
+        ailmentMult: mods.ailmentMult,
         delay: 0.24 + v * 0.22,
       });
     }
@@ -513,24 +766,30 @@ export class SkillSystem {
   }
 
   private impactArrowVolley(volley: PendingArrowVolley, ctx: SkillExecutionContext): void {
-    ctx.effects.spawnBurst(volley.x, volley.y, '#7dffb3', 10, 30, 110, 4, 0.28);
+    ctx.effects.spawnBurst(volley.x, volley.y, '#7dffb3', 10, 30, 110, 4, 0.28, true);
     const hits = ctx.enemyHash.queryRadius(volley.x, volley.y, volley.radius + 14);
     for (let i = 0; i < hits.length; i++) {
       const enemy = hits[i];
       if (!enemy || !enemy.alive) continue;
-      enemy.applySlow(1.2);
+      // Pin (immobilise brièvement façon PoE 2 Ranger) + léger ralentissement résiduel
+      enemy.applyPin(1.1 * volley.ailmentMult);
+      enemy.applySlow(1.8 * volley.ailmentMult);
       ctx.damageEnemy(enemy, volley.damage, '#7dffb3', 0, 0, true);
     }
   }
 
-  private castContagion(level: number, dmgMult: number, ctx: SkillExecutionContext): boolean {
+  private castContagion(
+    level: number,
+    dmgMult: number,
+    mods: SkillComputedMods,
+    ctx: SkillExecutionContext
+  ): boolean {
     const targetCount = [1, 1, 2, 2, 3][level - 1] ?? 3;
-    // DPS et impact initial équilibrés pour être viable en sort de départ !
-    const dps = ([19, 27, 34, 44, 58][level - 1] ?? 58) * dmgMult;
-    const initialHit = ([14, 18, 22, 28, 36][level - 1] ?? 36) * dmgMult;
-    const duration = [4.8, 5.2, 5.6, 6.2, 7.0][level - 1] ?? 7.0;
-    const spreadRadius = [115, 140, 155, 185, 220][level - 1] ?? 220;
-    const spreadBurst = ([8, 14, 22, 32, 46][level - 1] ?? 46) * dmgMult;
+    const dps = ([19, 27, 34, 44, 58][level - 1] ?? 58) * dmgMult * mods.dmgMult * mods.ailmentMult;
+    const initialHit = ([14, 18, 22, 28, 36][level - 1] ?? 36) * dmgMult * mods.dmgMult;
+    const duration = ([4.8, 5.2, 5.6, 6.2, 7.0][level - 1] ?? 7.0) * mods.ailmentMult;
+    const spreadRadius = ([115, 140, 155, 185, 220][level - 1] ?? 220) * mods.aoeMult;
+    const spreadBurst = ([8, 14, 22, 32, 46][level - 1] ?? 46) * dmgMult * mods.dmgMult;
 
     const chosen = new Set<Enemy>();
     for (let t = 0; t < targetCount; t++) {
@@ -548,8 +807,8 @@ export class SkillSystem {
       chosen.add(target);
       target.applyContagion(dps, duration, spreadRadius, spreadBurst);
       ctx.damageEnemy(target, initialHit, '#e599f7');
-      ctx.effects.spawnRing(target.x, target.y, 8, 38, '#d05ce3', 0.25, 'rgba(174, 62, 201, 0.2)');
-      ctx.effects.spawnBurst(target.x, target.y, '#e599f7', 6, 25, 85, 3, 0.3);
+      ctx.effects.spawnRing(target.x, target.y, 8, 38, '#d05ce3', 0.25, 'rgba(174, 62, 201, 0.2)', true);
+      ctx.effects.spawnBurst(target.x, target.y, '#e599f7', 6, 25, 85, 3, 0.3, true);
     }
 
     if (chosen.size === 0) return false;
@@ -557,13 +816,18 @@ export class SkillSystem {
     return true;
   }
 
-  private castArc(level: number, dmgMult: number, ctx: SkillExecutionContext): boolean {
-    const first = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 460);
+  private castArc(
+    level: number,
+    dmgMult: number,
+    mods: SkillComputedMods,
+    ctx: SkillExecutionContext
+  ): boolean {
+    const first = ctx.enemyHash.findNearest(ctx.player.x, ctx.player.y, 470);
     if (!first) return false;
 
-    const maxChains = [3, 5, 6, 8, 10][level - 1] ?? 10;
+    const maxChains = ([3, 5, 6, 8, 10][level - 1] ?? 10) + mods.extraChains;
     const bounceRange = [190, 210, 240, 260, 295][level - 1] ?? 295;
-    const baseDmg = ([28, 36, 44, 56, 70][level - 1] ?? 70) * dmgMult;
+    const baseDmg = ([28, 36, 44, 56, 70][level - 1] ?? 70) * dmgMult * mods.dmgMult;
 
     const visited = new Set<Enemy>();
     const chainPoints: Vec2[] = [{ x: ctx.player.x, y: ctx.player.y - 12 }];
@@ -574,8 +838,10 @@ export class SkillSystem {
       chainPoints.push({ x: current.x, y: current.y - 10 });
 
       const stepDmg = baseDmg * Math.max(0.68, 1 - step * 0.04);
+      // Applique Shock (+20% dégâts subis, amplifié par Unbound Ailments)
+      current.applyShock(3.5 * mods.ailmentMult, 0.2 * mods.ailmentMult);
       ctx.damageEnemy(current, stepDmg, '#7dd3fc', 0, 0, step === 0);
-      ctx.effects.spawnBurst(current.x, current.y - 8, '#38bdf8', 4, 40, 120, 3, 0.2);
+      ctx.effects.spawnBurst(current.x, current.y - 8, '#38bdf8', 4, 40, 120, 3, 0.22, true);
 
       const nextTarget = ctx.enemyHash.findNearest(
         current.x,
@@ -586,9 +852,117 @@ export class SkillSystem {
       current = nextTarget;
     }
 
-    ctx.effects.spawnLightningChain(chainPoints);
+    ctx.effects.spawnLightningChain(chainPoints, '#38bdf8');
     ctx.audio.playArc(ctx.settings);
     return true;
+  }
+
+  private buildSupportCandidates(sprites: SpriteBank): UpgradeChoice[] {
+    const out: UpgradeChoice[] = [];
+    const unlocked = this.getUnlockedSkills();
+
+    for (const s of unlocked) {
+      if (s.supports.length >= MAX_SUPPORTS_PER_SKILL) continue;
+      for (const supId of ALL_SUPPORT_IDS) {
+        if (!this.canAttachSupport(s.id, supId)) continue;
+        const sup = SUPPORT_GEM_DEFINITIONS[supId];
+        out.push({
+          id: `support_${s.id}_${supId}`,
+          kind: 'support',
+          skillId: s.id,
+          supportGemId: supId,
+          title: `${sup.name} → ${s.name}`,
+          description: sup.description,
+          effectText: sup.effectText,
+          badgeText: `SUPPORT (${s.supports.length + 1}/${MAX_SUPPORTS_PER_SKILL})`,
+          isNew: true,
+          accentColor: sup.color,
+          iconDataUrl: sprites.supportIconUrl,
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildSpiritCandidates(sprites: SpriteBank, player: Player): UpgradeChoice[] {
+    const out: UpgradeChoice[] = [];
+    for (const spId of ALL_SPIRIT_IDS) {
+      if (player.spiritBuff === spId) continue;
+      const def = SPIRIT_BUFF_DEFINITIONS[spId];
+      out.push({
+        id: `spirit_${spId}`,
+        kind: 'spirit',
+        spiritBuffId: spId,
+        title: def.name,
+        description: def.description,
+        effectText: def.effectText,
+        badgeText: player.spiritBuff ? 'ESPRIT (REMPLACER)' : 'RÉSERVE D’ESPRIT',
+        isNew: true,
+        accentColor: def.color,
+        iconDataUrl: sprites.spiritIconUrl,
+      });
+    }
+    return out;
+  }
+
+  private buildStatFallbackChoices(sprites: SpriteBank): UpgradeChoice[] {
+    return [
+      {
+        id: 'stat_damage',
+        kind: 'stat',
+        statType: 'damage',
+        title: 'Maîtrise de Fureur',
+        description: 'Renforce la puissance brute de vos 3 sorts.',
+        effectText: '+18% Dégâts globaux',
+        badgeText: 'PASSIF',
+        isNew: false,
+        iconDataUrl: sprites.statIconUrls.damage,
+      },
+      {
+        id: 'stat_attack_speed',
+        kind: 'stat',
+        statType: 'attack_speed',
+        title: 'Maîtrise de Célérité',
+        description: 'Accélère la cadence et la récupération de tous vos sorts.',
+        effectText: "+14% Vitesse d'attaque",
+        badgeText: 'PASSIF',
+        isNew: false,
+        iconDataUrl: sprites.statIconUrls.attack_speed,
+      },
+      {
+        id: 'stat_move_speed',
+        kind: 'stat',
+        statType: 'move_speed',
+        title: "Foulée de l'Exilé",
+        description: "Augmente votre agilité pour esquiver les boss de l'Atlas.",
+        effectText: '+12% Vitesse de déplacement',
+        badgeText: 'PASSIF',
+        isNew: false,
+        iconDataUrl: sprites.statIconUrls.move_speed,
+      },
+      {
+        id: 'stat_max_hp',
+        kind: 'stat',
+        statType: 'max_hp',
+        title: "Vitalité de l'Atlas",
+        description: 'Augmente vos PV maximum et vous soigne immédiatement.',
+        effectText: '+25 PV Max & Soin +35 PV',
+        badgeText: 'PASSIF',
+        isNew: false,
+        iconDataUrl: sprites.statIconUrls.max_hp,
+      },
+      {
+        id: 'stat_magnet',
+        kind: 'stat',
+        statType: 'magnet',
+        title: 'Attraction Runique',
+        description: "Élargit votre rayon d'aspiration d'XP et de butin.",
+        effectText: "+30% Rayon d'aimant XP",
+        badgeText: 'PASSIF',
+        isNew: false,
+        iconDataUrl: sprites.statIconUrls.magnet,
+      },
+    ];
   }
 
   private shuffleInPlace<T>(arr: T[]): void {

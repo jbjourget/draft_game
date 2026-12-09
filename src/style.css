@@ -527,3 +527,98 @@ body,
 .btn-secondary:hover:not(:disabled) {
   background: #303949;
 }
+
+/* --- Extensions Path of Exile 2 : Classes, Tablettes & Victoire --- */
+.modal-classes {
+  width: min(1060px, 97vw);
+}
+
+.modal-tablet {
+  border-color: #38bdf8;
+}
+
+.modal-victory {
+  width: min(560px, 95vw);
+  border-color: #eab308;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.85), 0 0 38px rgba(234, 179, 8, 0.25);
+}
+
+.badge-tower {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: #38bdf8;
+  color: #7dd3fc;
+}
+
+.badge-victory {
+  background: rgba(250, 204, 21, 0.2);
+  border-color: #facc15;
+  color: #fef08a;
+}
+
+.records-banner {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  font-size: 0.8rem;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid #334155;
+  border-radius: 999px;
+  padding: 5px 16px;
+  margin-bottom: 16px;
+}
+
+.records-banner.hidden {
+  display: none;
+}
+
+.records-banner strong {
+  color: #fde68a;
+}
+
+.classes-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 960px) {
+  .classes-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .classes-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.class-subtitle {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.class-skill-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #e2e8f0;
+  background: rgba(10, 13, 18, 0.75);
+  border: 1px solid #3b4454;
+  border-radius: 5px;
+  padding: 4px 8px;
+  margin-bottom: 10px;
+}
+
+.class-skill-row img {
+  width: 20px;
+  height: 20px;
+  image-rendering: pixelated;
+}
