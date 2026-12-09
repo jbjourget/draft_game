@@ -82,6 +82,7 @@ export class SkillSystem {
   private cycloneTickTimer = 0;
   private blasphemyTickTimer = 0;
   private heraldThunderTimer = 0;
+  private inDeathExplosion = false;
   private pendingVolleys: PendingArrowVolley[] = [];
   private readonly scratchEnemies: Enemy[] = [];
 
@@ -98,6 +99,7 @@ export class SkillSystem {
     this.cycloneTickTimer = 0;
     this.blasphemyTickTimer = 0;
     this.heraldThunderTimer = 0;
+    this.inDeathExplosion = false;
     this.pendingVolleys = [];
   }
 
@@ -501,7 +503,7 @@ export class SkillSystem {
         nextCd = levelCd / effectiveSpeed;
       } else if (id === 'contagion') {
         fired = this.castContagion(level, dmgMult, mods, ctx);
-        const levelCd = [2.3, 2.1, 1.95, 1.75, 1.55][level - 1] ?? 1.55;
+        const levelCd = [2.8, 2.6, 2.4, 2.2, 1.95][level - 1] ?? 1.95;
         nextCd = levelCd / effectiveSpeed;
       } else if (id === 'arc') {
         fired = this.castArc(level, dmgMult, mods, ctx);
@@ -519,35 +521,40 @@ export class SkillSystem {
   }
 
   public handleEnemyKilled(deadEnemy: Enemy, ctx: SkillExecutionContext): void {
-    // 1. Propagation de Contagion (+ propage Ignite si présent : combo Feu/Chaos PoE 2 !)
+    // 1. Propagation pure de Contagion (DoT Chaos + Ignite, sans dégâts burst cumulés à la mort)
     if (deadEnemy.contagion && deadEnemy.contagion.remaining > 0) {
       this.handleContagionSpread(deadEnemy, ctx);
     }
 
-    // 2. Spirit Buff : Herald of Ash (explosion de feu à la mort)
-    if (ctx.player.spiritBuff === 'herald_of_ash') {
-      const dmgMult = ctx.player.getDamageMultiplier();
-      const radius = 92 * ctx.player.getAoeMultiplier();
-      const explosionDmg = Math.min(deadEnemy.maxHp * 0.45, 42 * dmgMult) + 14 * dmgMult;
+    // 2. Spirit Buff : Herald of Ash (explosion de feu sans récursion infinie)
+    if (ctx.player.spiritBuff === 'herald_of_ash' && !this.inDeathExplosion) {
+      this.inDeathExplosion = true;
+      try {
+        const dmgMult = ctx.player.getDamageMultiplier();
+        const radius = 84 * ctx.player.getAoeMultiplier();
+        const explosionDmg = Math.min(deadEnemy.maxHp * 0.35, 34 * dmgMult) + 10 * dmgMult;
 
-      ctx.effects.spawnRing(
-        deadEnemy.x,
-        deadEnemy.y,
-        12,
-        radius,
-        '#f97316',
-        0.28,
-        'rgba(249, 115, 22, 0.18)',
-        true
-      );
-      ctx.effects.spawnBurst(deadEnemy.x, deadEnemy.y, '#fb923c', 9, 45, 150, 4, 0.3, true);
+        ctx.effects.spawnRing(
+          deadEnemy.x,
+          deadEnemy.y,
+          12,
+          radius,
+          '#f97316',
+          0.26,
+          'rgba(249, 115, 22, 0.16)',
+          true
+        );
+        ctx.effects.spawnBurst(deadEnemy.x, deadEnemy.y, '#fb923c', 7, 45, 140, 4, 0.28, true);
 
-      const nearby = ctx.enemyHash.queryRadius(deadEnemy.x, deadEnemy.y, radius);
-      for (let i = 0; i < nearby.length; i++) {
-        const target = nearby[i];
-        if (!target || target === deadEnemy || !target.alive) continue;
-        target.applyIgnite(explosionDmg * 0.35, 2.8);
-        ctx.damageEnemy(target, explosionDmg, '#fb923c');
+        const nearby = ctx.enemyHash.queryRadius(deadEnemy.x, deadEnemy.y, radius);
+        for (let i = 0; i < nearby.length; i++) {
+          const target = nearby[i];
+          if (!target || target === deadEnemy || !target.alive) continue;
+          target.applyIgnite(explosionDmg * 0.3, 2.5);
+          ctx.damageEnemy(target, explosionDmg, '#fb923c');
+        }
+      } finally {
+        this.inDeathExplosion = false;
       }
     }
   }
@@ -562,23 +569,21 @@ export class SkillSystem {
       14,
       c.spreadRadius,
       '#d05ce3',
-      0.34,
-      'rgba(174, 62, 201, 0.16)',
+      0.32,
+      'rgba(174, 62, 201, 0.14)',
       true
     );
-    ctx.effects.spawnBurst(deadEnemy.x, deadEnemy.y, '#e599f7', 10, 45, 150, 4, 0.38, true);
+    ctx.effects.spawnBurst(deadEnemy.x, deadEnemy.y, '#e599f7', 7, 40, 125, 3, 0.32, true);
 
     const spreadIgnite = deadEnemy.igniteTimer > 0 && deadEnemy.igniteDps > 0;
     const nearby = ctx.enemyHash.queryRadius(deadEnemy.x, deadEnemy.y, c.spreadRadius);
     for (let i = 0; i < nearby.length; i++) {
       const target = nearby[i];
       if (!target || target === deadEnemy || !target.alive) continue;
-      target.applyContagion(c.dps, c.duration, c.spreadRadius, c.spreadBurst);
+      // Propagation pure du DoT sans burst instantané à la mort pour éviter les réactions en chaîne infinies
+      target.applyContagion(c.dps, c.duration, c.spreadRadius, 0);
       if (spreadIgnite) {
-        target.applyIgnite(deadEnemy.igniteDps, 2.8);
-      }
-      if (c.spreadBurst > 0) {
-        ctx.damageEnemy(target, c.spreadBurst, '#e599f7');
+        target.applyIgnite(deadEnemy.igniteDps, 2.4);
       }
     }
   }
@@ -785,11 +790,11 @@ export class SkillSystem {
     ctx: SkillExecutionContext
   ): boolean {
     const targetCount = [1, 1, 2, 2, 3][level - 1] ?? 3;
-    const dps = ([19, 27, 34, 44, 58][level - 1] ?? 58) * dmgMult * mods.dmgMult * mods.ailmentMult;
-    const initialHit = ([14, 18, 22, 28, 36][level - 1] ?? 36) * dmgMult * mods.dmgMult;
-    const duration = ([4.8, 5.2, 5.6, 6.2, 7.0][level - 1] ?? 7.0) * mods.ailmentMult;
-    const spreadRadius = ([115, 140, 155, 185, 220][level - 1] ?? 220) * mods.aoeMult;
-    const spreadBurst = ([8, 14, 22, 32, 46][level - 1] ?? 46) * dmgMult * mods.dmgMult;
+    const dps = ([13, 18, 24, 31, 40][level - 1] ?? 40) * dmgMult * mods.dmgMult * mods.ailmentMult;
+    const initialHit = ([8, 11, 14, 18, 24][level - 1] ?? 24) * dmgMult * mods.dmgMult;
+    const duration = ([4.2, 4.6, 5.0, 5.5, 6.0][level - 1] ?? 6.0) * mods.ailmentMult;
+    const spreadRadius = ([95, 115, 130, 150, 175][level - 1] ?? 175) * mods.aoeMult;
+    const spreadBurst = 0;
 
     const chosen = new Set<Enemy>();
     for (let t = 0; t < targetCount; t++) {

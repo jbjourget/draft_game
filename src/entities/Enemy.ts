@@ -93,12 +93,12 @@ const ARCHETYPES: Record<EnemyArchetype, ArchetypeConfig> = {
     isBoss: false,
   },
   boss: {
-    baseHp: 1350,
-    speed: 112,
+    baseHp: 1150,
+    speed: 114,
     damage: 32,
-    radius: 30,
-    scale: 3.6,
-    xpValue: 150,
+    radius: 26,
+    scale: 3.0,
+    xpValue: 135,
     isElite: true,
     isBoss: true,
   },
@@ -170,13 +170,14 @@ export class Enemy {
     }
   ) {
     const cfg = ARCHETYPES[archetype];
+    const isFinalBoss = meta?.bossVariant === 'arbiter_of_ash';
     this.x = x;
     this.y = y;
     this.homeX = x;
     this.homeY = y;
     this.archetype = archetype;
-    this.collisionRadius = cfg.radius;
-    this.scale = meta?.bossVariant === 'arbiter_of_ash' ? cfg.scale * 1.15 : cfg.scale;
+    this.collisionRadius = isFinalBoss ? 36 : cfg.radius;
+    this.scale = isFinalBoss ? 3.5 : cfg.scale;
     this.isElite = cfg.isElite;
     this.isBoss = cfg.isBoss;
     this.bossName = meta?.name ?? null;
@@ -185,16 +186,18 @@ export class Enemy {
     this.isBreachEnemy = meta?.isBreachEnemy ?? false;
     this.isRitualEnemy = meta?.isRitualEnemy ?? false;
 
-    const bossHpBoost = this.bossVariant === 'arbiter_of_ash' ? 1.55 : 1.0;
+    const bossHpBoost = isFinalBoss ? 2.3 : 1.0;
     this.maxHp = Math.round(cfg.baseHp * difficultyMultiplier * bossHpBoost);
     this.hp = this.maxHp;
     this.speed =
       cfg.speed *
-      (this.isBreachEnemy ? 1.18 : 1) *
-      (1 + Math.min(0.55, (difficultyMultiplier - 1) * 0.12));
-    this.contactDamage = Math.round(cfg.damage * (1 + (difficultyMultiplier - 1) * 0.18));
-    // Scaling de l'XP avec la difficulté pour éviter le mur de progression en mid/late game !
-    this.xpValue = Math.round(cfg.xpValue * (1 + Math.max(0, difficultyMultiplier - 1) * 0.48));
+      (isFinalBoss ? 1.1 : 1) *
+      (this.isBreachEnemy ? 1.2 : 1) *
+      (1 + Math.min(0.75, (difficultyMultiplier - 1) * 0.16));
+    this.contactDamage = Math.round(
+      cfg.damage * (isFinalBoss ? 1.25 : 1) * (1 + (difficultyMultiplier - 1) * 0.3)
+    );
+    this.xpValue = Math.round(cfg.xpValue * (1 + Math.max(0, difficultyMultiplier - 1) * 0.28));
   }
 
   public getIncomingDamageMultiplier(): number {
@@ -528,59 +531,59 @@ export class Enemy {
         }
       }
     } else {
-      // Burning Monolith : Arbiter of Ash (combine Slam de flammes, Laser solaire & Anneau de feu)
-      if (this.bossPrimaryCooldown <= 0 && dist < 420) {
-        this.bossPrimaryCooldown = 4.2;
+      // Burning Monolith : Arbiter of Ash (Boss final : Slam de flammes, Laser solaire & Anneau de feu)
+      if (this.bossPrimaryCooldown <= 0 && dist < 440) {
+        this.bossPrimaryCooldown = 3.4;
         hooks.onBossTelegraphSound();
         hooks.onSpawnGroundHazard({
           kind: 'slam',
           x: target.x,
           y: target.y,
-          radius: 122,
-          damage: Math.round(this.contactDamage * 1.5),
+          radius: 126,
+          damage: Math.round(this.contactDamage * 1.55),
           ignoresDodge: true,
           color: '#f97316',
-          windup: 1.0,
-          maxWindup: 1.0,
+          windup: 0.95,
+          maxWindup: 0.95,
           activeDuration: 0.18,
           activeTimer: 0,
           triggered: false,
           alive: true,
         });
-      } else if (this.bossSecondaryCooldown <= 0 && dist < 460) {
-        this.bossSecondaryCooldown = 5.0;
+      } else if (this.bossSecondaryCooldown <= 0 && dist < 480) {
+        this.bossSecondaryCooldown = 4.1;
         const aimAngle = Math.atan2(vy, vx) - 0.65;
         hooks.onSpawnGroundHazard({
           kind: 'beam',
           x: this.x,
           y: this.y,
           radius: 0,
-          damage: Math.round(this.contactDamage * 0.85),
+          damage: Math.round(this.contactDamage * 0.9),
           ignoresDodge: false,
           color: '#fbbf24',
-          windup: 0.8,
-          maxWindup: 0.8,
-          activeDuration: 1.9,
+          windup: 0.78,
+          maxWindup: 0.78,
+          activeDuration: 1.95,
           activeTimer: 0,
           triggered: false,
           alive: true,
           owner: this,
           angle: aimAngle,
-          angularSpeed: 0.85,
-          length: 380,
-          beamWidth: 24,
+          angularSpeed: 0.9,
+          length: 400,
+          beamWidth: 26,
           beamTickAccum: 0,
         });
 
-        const ringCount = 10;
+        const ringCount = 12;
         for (let i = 0; i < ringCount; i++) {
           const a = (i / ringCount) * Math.PI * 2;
           hooks.onSpawnEnemyProjectile(
             this.x,
             this.y - 10,
             a,
-            255,
-            Math.round(this.contactDamage * 0.85),
+            265,
+            Math.round(this.contactDamage * 0.9),
             '#fb923c',
             8
           );
@@ -625,20 +628,48 @@ export class Enemy {
     }
 
     // Aura de Boss / Élite / Breach
-    if (this.isBoss) {
+    if (this.isBoss && this.bossVariant === 'arbiter_of_ash') {
+      // Aura ardente monumentale unique du Boss final (Arbiter of Ash)
+      const pulse = 1 + Math.sin(this.animTimer * 1.8) * 0.08;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const glow = ctx.createRadialGradient(this.x, this.y - 16, 10, this.x, this.y - 16, 76 * pulse);
+      glow.addColorStop(0, 'rgba(253, 224, 71, 0.42)');
+      glow.addColorStop(0.55, 'rgba(249, 115, 22, 0.24)');
+      glow.addColorStop(1, 'rgba(220, 38, 38, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(Math.round(this.x), Math.round(this.y - 16), 76 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.28)';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.ellipse(Math.round(this.x), Math.round(this.y + 6), 54 * pulse, 23 * pulse, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.ellipse(Math.round(this.x), Math.round(this.y + 6), 64, 28, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (this.isBoss) {
       const auraStroke =
         this.bossVariant === 'iron_warden'
           ? '#38bdf8'
           : this.bossVariant === 'monolith_herald'
             ? '#fb923c'
-            : this.bossVariant === 'chaos_lord'
-              ? '#f43f5e'
-              : '#fde047';
-      ctx.fillStyle = this.bossDashTimer > 0 ? 'rgba(239, 68, 68, 0.36)' : 'rgba(249, 115, 22, 0.2)';
+            : '#f43f5e';
+      ctx.fillStyle = this.bossDashTimer > 0 ? 'rgba(239, 68, 68, 0.36)' : 'rgba(249, 115, 22, 0.18)';
       ctx.strokeStyle = this.bossDashTimer > 0 ? '#ef4444' : auraStroke;
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.ellipse(Math.round(this.x), Math.round(this.y + 5), 40, 17, 0, 0, Math.PI * 2);
+      ctx.ellipse(Math.round(this.x), Math.round(this.y + 5), 34, 15, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     } else if (this.isElite) {
@@ -700,11 +731,17 @@ export class Enemy {
     );
     ctx.fill();
 
-    const bank = sprites.enemies[this.archetype];
+    const bank =
+      this.bossVariant === 'arbiter_of_ash' ? sprites.arbiter : sprites.enemies[this.archetype];
     const frameIdx = Math.floor(this.animTimer) % bank.frames.length;
     const frameSet = this.hitFlashTimer > 0 ? bank.flashFrames : bank.frames;
     const sprite = frameSet[frameIdx] ?? frameSet[0];
-    const hoverOffset = this.archetype === 'bat' ? -8 + Math.sin(this.animTimer * 1.4) * 3 : 0;
+    const hoverOffset =
+      this.archetype === 'bat'
+        ? -8 + Math.sin(this.animTimer * 1.4) * 3
+        : this.bossVariant === 'arbiter_of_ash'
+          ? -4 + Math.sin(this.animTimer * 1.2) * 3
+          : 0;
 
     if (sprite) {
       drawSprite(ctx, sprite, this.x, this.y + 4 + hoverOffset, this.scale, this.facingLeft, 0.5, 0.9);

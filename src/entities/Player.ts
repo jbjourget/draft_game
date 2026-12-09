@@ -52,7 +52,7 @@ export class Player {
   public readonly maxFlaskCharges = 3;
   public flaskCharges = 3;
   public flaskChargeProgress = 0;
-  public readonly killsPerFlaskCharge = 12;
+  public readonly killsPerFlaskCharge = 18;
 
   public readonly basePickupRadius = 96;
   public facingLeft = false;

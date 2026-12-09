@@ -1201,16 +1201,18 @@ export class Game {
     this.camera.triggerShake(11, 0.3);
     this.audio.playLevelUp(this.settings);
 
-    const chaosCount = 3 + Math.min(3, Math.floor(this.bossesDefeated / 2));
+    const chaosCount = 2 + Math.min(2, Math.floor(this.bossesDefeated / 2));
     for (let i = 0; i < chaosCount; i++) {
       const a = (i / chaosCount) * Math.PI * 2;
       this.spawnRarePickup(boss.x + Math.cos(a) * 38, boss.y + Math.sin(a) * 38, 'chaos_orb', 1);
     }
     this.pickups.push(new Pickup(boss.x, boss.y, 'xp_large', boss.xpValue));
 
-    const relicTypes: readonly RelicType[] = ['move_speed', 'attack_speed', 'attack_damage'];
-    const chosenRelic = relicTypes[Math.floor(Math.random() * relicTypes.length)] ?? 'attack_damage';
-    this.spawnRarePickup(boss.x + 26, boss.y - 18, chosenRelic, 0);
+    if (Math.random() < 0.55) {
+      const relicTypes: readonly RelicType[] = ['move_speed', 'attack_speed', 'attack_damage'];
+      const chosenRelic = relicTypes[Math.floor(Math.random() * relicTypes.length)] ?? 'attack_damage';
+      this.spawnRarePickup(boss.x + 26, boss.y - 18, chosenRelic, 0);
+    }
 
     if (boss.structureId) {
       const struct = this.world.getStructures().find((s) => s.id === boss.structureId);
@@ -1274,13 +1276,19 @@ export class Game {
   }
 
   private spawnLootForEnemy(enemy: Enemy): void {
-    const xpKind: PickupKind =
-      enemy.isElite ? 'xp_large' : enemy.archetype === 'golem' ? 'xp_medium' : 'xp_small';
-    this.pickups.push(new Pickup(enemy.x, enemy.y, xpKind, enemy.xpValue));
+    // 1. Gemme d'XP : garantie sur Élites/Golems/Cultistes, 68% sur les petits monstres de masse
+    const xpDropChance =
+      enemy.isElite || enemy.archetype === 'golem' || enemy.archetype === 'cultist' ? 1.0 : 0.68;
+    if (Math.random() < xpDropChance) {
+      const xpKind: PickupKind =
+        enemy.isElite ? 'xp_large' : enemy.archetype === 'golem' ? 'xp_medium' : 'xp_small';
+      this.pickups.push(new Pickup(enemy.x, enemy.y, xpKind, enemy.xpValue));
+    }
 
-    const breachBoost = enemy.isBreachEnemy ? 2.4 : 1;
+    // 2. Orbes de Chaos (taux réduit pour valoriser les Citadelles, Élites & Tablettes)
+    const breachBoost = enemy.isBreachEnemy ? 1.6 : 1;
     const chaosChance =
-      (enemy.isElite ? 0.65 : enemy.archetype === 'golem' ? 0.028 : 0.009) *
+      (enemy.isElite ? 0.32 : enemy.archetype === 'golem' ? 0.012 : 0.003) *
       this.atlasChaosMult *
       breachBoost;
     if (Math.random() < chaosChance) {
@@ -1293,8 +1301,9 @@ export class Game {
       return;
     }
 
+    // 3. Reliques rares (nettement moins fréquentes pour éviter le snowball gratuit)
     const relicChance =
-      (enemy.isElite ? 0.25 : enemy.archetype === 'golem' ? 0.022 : 0.009) * this.atlasRelicMult;
+      (enemy.isElite ? 0.1 : enemy.archetype === 'golem' ? 0.008 : 0.0025) * this.atlasRelicMult;
     if (Math.random() < relicChance) {
       const types: readonly RelicType[] = ['move_speed', 'attack_speed', 'attack_damage'];
       const chosen = types[Math.floor(Math.random() * types.length)] ?? 'attack_damage';
@@ -1307,13 +1316,15 @@ export class Game {
       return;
     }
 
-    const magnetChance = enemy.isElite ? 0.14 : 0.008;
+    // 4. Aimant à XP (rare)
+    const magnetChance = enemy.isElite ? 0.06 : 0.003;
     if (Math.random() < magnetChance) {
       this.pickups.push(new Pickup(enemy.x - 10, enemy.y + 8, 'xp_magnet'));
       return;
     }
 
-    if (Math.random() < 0.018) {
+    // 5. Orbe de soin rare (le Flacon de Vie reste la source principale de soin)
+    if (Math.random() < 0.008) {
       this.pickups.push(new Pickup(enemy.x + 10, enemy.y - 6, 'health', 25));
     }
   }

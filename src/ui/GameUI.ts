@@ -1040,8 +1040,9 @@ export class GameUI {
     canvasWidth: number,
     boss: Enemy
   ): void {
-    const barW = Math.min(440, canvasWidth - 120);
-    const barH = 18;
+    const isFinalBoss = boss.bossVariant === 'arbiter_of_ash';
+    const barW = Math.min(isFinalBoss ? 520 : 410, canvasWidth - 110);
+    const barH = isFinalBoss ? 22 : 17;
     const x = Math.round((canvasWidth - barW) / 2);
     const y = 68;
     const ratio = Math.max(0, Math.min(1, boss.hp / boss.maxHp));
@@ -1049,25 +1050,32 @@ export class GameUI {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.font = '800 13px system-ui, sans-serif';
-    ctx.lineWidth = 3;
+    ctx.font = isFinalBoss ? '900 14px system-ui, sans-serif' : '800 12.5px system-ui, sans-serif';
+    ctx.lineWidth = 3.5;
     ctx.strokeStyle = '#090b10';
-    const title = boss.bossName ?? 'Gardien de la Citadelle';
+    const rawName = boss.bossName ?? 'Gardien de la Citadelle';
+    const title = isFinalBoss ? `★ BOSS FINAL — ${rawName} ★` : `GARDIEN DE FRAGMENT — ${rawName}`;
     ctx.strokeText(title.toUpperCase(), canvasWidth / 2, y - 3);
-    ctx.fillStyle = '#fde68a';
+    ctx.fillStyle = isFinalBoss ? '#fde047' : '#e2e8f0';
     ctx.fillText(title.toUpperCase(), canvasWidth / 2, y - 3);
 
-    ctx.fillStyle = 'rgba(18, 9, 12, 0.94)';
+    ctx.fillStyle = 'rgba(18, 9, 12, 0.95)';
     ctx.fillRect(x, y, barW, barH);
 
     const grad = ctx.createLinearGradient(x, y, x, y + barH);
-    grad.addColorStop(0, '#f43f5e');
-    grad.addColorStop(1, '#9f1239');
+    if (isFinalBoss) {
+      grad.addColorStop(0, '#fbbf24');
+      grad.addColorStop(0.45, '#f97316');
+      grad.addColorStop(1, '#991b1b');
+    } else {
+      grad.addColorStop(0, '#f43f5e');
+      grad.addColorStop(1, '#9f1239');
+    }
     ctx.fillStyle = grad;
     ctx.fillRect(x + 2, y + 2, Math.round((barW - 4) * ratio), barH - 4);
 
-    ctx.strokeStyle = '#d4a65a';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = isFinalBoss ? '#fde047' : '#d4a65a';
+    ctx.lineWidth = isFinalBoss ? 2.6 : 2;
     ctx.strokeRect(x, y, barW, barH);
 
     ctx.fillStyle = '#ffffff';

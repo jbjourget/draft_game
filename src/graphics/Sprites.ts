@@ -10,6 +10,7 @@ export interface SpriteBank {
   classes: Record<ClassId, AnimatedSprite>;
   classIconUrls: Record<ClassId, string>;
   enemies: Record<EnemyArchetype, AnimatedSprite>;
+  arbiter: AnimatedSprite;
   pickups: Record<PickupKind, HTMLCanvasElement>;
   props: {
     treeGreen: HTMLCanvasElement;
@@ -1371,6 +1372,76 @@ export function getSpriteBank(): SpriteBank {
     warrior: makeAnimated([WARRIOR_FRAME_1, WARRIOR_FRAME_2], WARRIOR_PALETTE),
   };
 
+  const ARBITER_PALETTE: Palette = {
+    K: '#0c080c',
+    O: '#1e1922',
+    A: '#3b3342',
+    G: '#d99b26',
+    H: '#fde047',
+    W: '#fffbeb',
+    F: '#f97316',
+    R: '#dc2626',
+    D: '#7f1d1d',
+  };
+
+  const ARBITER_FRAME_1: readonly string[] = [
+    '.........K..KK..K.........',
+    '........KHK.KHK.KHK.......',
+    '..K....KHWHKHWHKHWHK....K.',
+    '.KFK...KGGHGGGGHGGK...KFK.',
+    'KFRFK..KOOOOOOOOOOK..KFRFK',
+    'KFRRFK.KOOGWKKWGOOK.KFRRFK',
+    'KFHRFFKKOOGWKKWGOOKKFFRHFK',
+    'KFWHRFFKKOOOOOOOOOKKFFRHWK',
+    '.KFWRRFFKKGGGGGGKKFFRRWFK.',
+    '.KFFRRDFFKOOFFOOKFFDRRFFK.',
+    '..KFFRDDFKOFHHFOKFDDRFFK..',
+    '...KFFDDDKOFWWFOKDDDFFK...',
+    '...KKFFDDKOGHHGOKDDFFKK...',
+    '....KOOOKKOGFFGOKKOOOK..KH',
+    '....KAOOKOGGGGGGOOKAAK.KHW',
+    '....KOOOKOGOOOOOGOKOOKKHFW',
+    '.....KKK.KOOFFOOK.KKK.KRFK',
+    '.........KODFFDOK....KRFK.',
+    '........KOODDDDOOK..KRFK..',
+    '........KOOOKKOOOK.KGGK...',
+    '........KAOOKKOOAKKGGK....',
+    '........KOOOKKOOOKKK......',
+    '.......KGGOK..KOGGK.......',
+    '.......KOOOK..KOOOK.......',
+    '.......KKKK....KKKK.......',
+    '..........................',
+  ];
+
+  const ARBITER_FRAME_2: readonly string[] = [
+    '........K..KK..K..........',
+    '.......KFK.KHK.KFK........',
+    '.K....KHHWKHWHKWHHK....K..',
+    'KFK...KGGHGGGGHGGK...KFK..',
+    'KFRK..KOOOOOOOOOOK..KFRK..',
+    'KFRRFKKOOGWKKWGOOKKKFRRFK.',
+    'KFHRFFKKOOGWKKWGOOKKFFRHFK',
+    'KFWHRFFKKOOOOOOOOOKKFFRHWK',
+    'KKFWRRFFKKGGGGGGKKFFRRWFKK',
+    '.KFFRRDFFKOOFFOOKFFDRRFFK.',
+    '..KFFRDDFKOFWWFOKFDDRFFK..',
+    '...KFFDDDKOFWWFOKDDDFFK...',
+    '....KFFDDKOGHHGOKDDFFK..KH',
+    '....KOOOKKOGFFGOKKOOOK.KHW',
+    '....KAOOKOGGGGGGOOKAAKKHFW',
+    '....KOOOKOGOOOOOGOKOOKKRFK',
+    '.....KKK.KOOFFOOK.KKKKRFK.',
+    '.........KODFFDOK...KRFK..',
+    '........KOODDDDOOK.KGGK...',
+    '........KOOOKKOOOKKGGK....',
+    '........KAOOKKOOAKKK......',
+    '.......KOOOK..KOOOK.......',
+    '.......KGGOK..KOGGK.......',
+    '......KOOOK....KOOOK......',
+    '......KKKK......KKKK......',
+    '..........................',
+  ];
+
   cachedBank = {
     classes,
     classIconUrls: {
@@ -1388,6 +1459,7 @@ export function getSpriteBank(): SpriteBank {
       elite: makeAnimated([ELITE_FRAME_1, ELITE_FRAME_2], ELITE_PALETTE),
       boss: makeAnimated([BOSS_FRAME_1, BOSS_FRAME_2], BOSS_PALETTE),
     },
+    arbiter: makeAnimated([ARBITER_FRAME_1, ARBITER_FRAME_2], ARBITER_PALETTE),
     pickups,
     props: {
       treeGreen: bakeSprite(TREE_GRID, TREE_PALETTE_GREEN),
